@@ -27,9 +27,11 @@ param(
     [string]$UpdateUrl       # start: self-update test against this release JSON (http allowed); default: updates off
 )
 $ErrorActionPreference = 'Stop'
+# relative paths are relative to the PowerShell location (.NET's own current directory can differ)
+function Get-FullPath([string]$p) { $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($p) }
 $repo = Split-Path -Parent (Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path))
 if (-not $GameDir) { $GameDir = Join-Path $repo 'dist\DeathRally' }
-$GameDir = [IO.Path]::GetFullPath($GameDir)
+$GameDir = (Get-FullPath $GameDir)
 $TestDir = Join-Path $repo 'dist\test'      # marker and request files (also for the one-file build)
 New-Item -ItemType Directory -Force $TestDir | Out-Null
 $Desk = 'dr-test'
@@ -160,9 +162,9 @@ switch ($Action) {
         else { $env:DR_NOUPDATE = '1'; Remove-Item env:DR_UPDATE_URL -ErrorAction SilentlyContinue }
         $Desk = if ($Visible) { 'Default' } else { 'dr-test' }
         $before = @(Get-TestPids)
-        $env:DR_PROFILE = if ($ProfileDir) { [IO.Path]::GetFullPath($ProfileDir) } else { Join-Path $repo 'dist\test-profile' }
+        $env:DR_PROFILE = if ($ProfileDir) { (Get-FullPath $ProfileDir) } else { Join-Path $repo 'dist\test-profile' }
         if ($Exe -eq 'single') {
-            $file = if ($SingleExe) { [IO.Path]::GetFullPath($SingleExe) } else { Join-Path $repo 'dist\DeathRally.exe' }
+            $file = if ($SingleExe) { (Get-FullPath $SingleExe) } else { Join-Path $repo 'dist\DeathRally.exe' }
             $dir = Split-Path $file
         } else {
             $file = Join-Path $GameDir 'dr.exe'
@@ -181,7 +183,7 @@ switch ($Action) {
     'list' { "desktop: $Desk"; [DrDesk]::List($Desk, $pids) }
     'frame' {
         $gp = Get-GamePid
-        $out = [IO.Path]::GetFullPath($Out)
+        $out = (Get-FullPath $Out)
         Remove-Item $out -ErrorAction SilentlyContinue
         $req = Join-Path $TestDir "dr-test-$gp.frame"
         Set-Content $req $out -Encoding ASCII
@@ -189,10 +191,10 @@ switch ($Action) {
         if (-not (Test-Path $out)) { throw 'no frame saved' }
         "saved $Out (the game's own frame, BMP)"
     }
-    'wshot' { [DrDesk]::WShot($Desk, $pids, [IO.Path]::GetFullPath($Out)); "saved $Out" }
+    'wshot' { [DrDesk]::WShot($Desk, $pids, (Get-FullPath $Out)); "saved $Out" }
     'shot' {
         $gp = Get-GamePid
-        $out = [IO.Path]::GetFullPath($Out)
+        $out = (Get-FullPath $Out)
         $bmp = [IO.Path]::ChangeExtension($out, '.bmp')
         Remove-Item $bmp -ErrorAction SilentlyContinue
         $req = Join-Path $TestDir "dr-test-$gp.shot"

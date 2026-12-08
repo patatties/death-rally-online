@@ -32,9 +32,13 @@ The single list of open work (see CLAUDE.md). Newest decisions first within each
 
 ## Phase 2 - LAN multiplayer
 
-- [ ] Spike (1-2 days): find the multiplayer code in dr.exe (network/serial setup pages, chat, "netgame",
-      MP error exits at 0x427ff9 / error code 0x45e5e4) and how the IPX layer was stubbed; cross-reference
-      urxp/dRally (`network.c`, `__mp_*.c`) and DreeRally. Outcome: stubs to fill, or logic to rebuild.
+- [x] Spike (branch `spike/net`, docs/netcode.md): feasible. Game logic (lobby, chat, race state, results) is in
+      dr.exe; the transport became two shared stubs (0x43c720, 0x43c4b0) and the setup UI (network page runner,
+      connect/join/initialize) was cut. Proof: Multiplayer Race enabled, network page open, two background
+      instances exchange chat lines through dr.exe's own message code over UDP (`mod\test\net-spike.ps1`).
+- [ ] Transport: patch all stub call sites, netpages, reliable UDP broadcast, own barrier (dRally ___60b60h)
+- [ ] Rebuild the cut setup UI in our DLL (LAN instead of Network/Serial/Modem, join list, menu 4 settings)
+- [ ] Two-player race end to end; find the per-frame control byte stream; race receive stall patch
 - [ ] Enable "Multiplayer Race"; replace "Network/Serial/Modem" by "LAN" (and later "Steam") in its setup page
 - [ ] IPX emulation over UDP with LAN broadcast discovery (no IP typing); firewall-friendly fixed run path
 - [ ] Desync detector (frame hash exchange) and 2-instance background test (`dr.ps1 -LanPort`)

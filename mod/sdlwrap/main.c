@@ -119,6 +119,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID res)
     set_dpi_aware();
     profile_hook();
     overlay_hook();
+    net_hook();
     if (g_test) test_init();
     return TRUE;
 }
