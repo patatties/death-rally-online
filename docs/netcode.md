@@ -1,4 +1,4 @@
-# Multiplayer in dr.exe: feasibility spike (2026-12-08) and the LAN implementation (0.3.0)
+# Multiplayer in dr.exe: feasibility spike (2026-12-08), LAN (0.3.0) and Steam (0.4.0)
 
 Question: can Death Rally Online give the 2009 Windows port (`dr.exe`, SHA-256 `54FE789F...E58C`) its DOS
 multiplayer back, first over LAN (UDP), later over Steam? Evidence: a full disassembly of dr.exe (llvm-objdump
@@ -156,6 +156,98 @@ name, the standings before each race and at the end; the test compares them betw
 .\mod\test\lan2.ps1 -Players 3 -Drop         PASS: the dropped player was reported on 2 machine(s)
 ```
 
+## 3b. Steam (0.4.0)
+
+Same transport, same dr.exe flow; only the datagram carrier and the game list change. `mod/sdlwrap/steam.c`
+holds the Steam side, `net.c` the per-peer streams for both modes (`net_open(NET_LAN | NET_STEAM)`).
+
+**steam_api.dll** (Valve's redistributable, `mod/steam/`, installed next to dr.exe) is loaded on demand,
+only when the player picks **Steam Game**: single player and LAN never touch Steam. Flat API only
+(`SteamAPI_InitFlat`, versioned accessors `SteamMatchmaking v009`, `SteamNetworkingMessages v002`,
+`SteamFriends v017`, `SteamUser v023`, `SteamUtils v010`, `SteamNetworkingUtils v004`) and manual callback
+dispatch, on our own steam thread (as GTA2's `mod/dplay/steam.c`). App id: setting `steam_appid`, default
+**480 (Spacewar)**; `SteamAppId`/`SteamGameId` are forced in the environment, because Steam starts dr.exe as
+358270, which has no lobbies we can use. If Steam is not running, the client is not logged in, or the DLL is
+missing, the menu row reads "Steam Game (<why>)" greyed.
+
+**Transport.** Datagrams go through `ISteamNetworkingMessages` (`SendMessageToUser`, flags
+UnreliableNoNagle | AutoRestart; Steam's relay network, no port forwarding; datagrams from players outside
+our game other than a join request are ignored). Reliability stays ours, identical for LAN and Steam:
+
+- **Batching:** per peer a pending buffer; the race's state record (19 bytes) waits for that tick's control
+  byte (at most `FLUSH_MS` 20 ms), then one datagram carries both. Messages and barriers flush at once. About
+  72 data datagrams per second per peer (0.3: ~130 plus as many bare acks).
+- **Acks** ride on data; a bare ack only after `ACK_DELAY_MS` 20 ms without data. Ack = next expected
+  sequence + a 32-bit **selective ack** bitmap of what arrived beyond it.
+- **Resend:** adaptive timeout (srtt + 4 rttvar + 10 ms, 60..2000 ms, Karn: no samples from resends); a
+  packet that is not acked while two later ones are is resent at once (fast retransmit); acked-by-bitmap
+  packets are never resent (no go-back-N after one lost datagram). A peer silent for 1 s gets one probe a
+  second; `LOST_MS` 10 s of silence = lost.
+- **Jitter-tolerant race receive:** dr.exe's race loop consumes up to `ticks` control bytes per remote car per
+  frame and does not wait for missing ones (an empty page is not a stall). After a burst (a late datagram, a
+  resend) our receive hook trims a backlog of more than 4 queued control bytes to the newest 2, so a remote
+  car never plays back stale input slowly; the state records keep its position authoritative (at 40 ms
+  jitter about 4% of the remote control bytes are trimmed, without jitter almost none). A peer the
+  transport declares lost gets an injected `0xfd`: dr.exe's own "Multiplayer connection lost".
+- **Host-decided finish order:** the host sends its finish order (record kind 2) when a car finishes; clients
+  apply it, so two cars crossing the line within one record period cannot be ordered differently.
+
+**Lobbies.** Hosting creates a **public** Steam lobby (4 members) with data `game=death-rally-online`,
+`ver`, `proto`, `host` (name), `players`, `races`, `money`, `weapons`, `open`, `state` (open/racing), the host's
+ping location (`loc`) and country (`cc`); updated every 500 ms while hosting. The member list stays the Steam
+lobby, the game roster (names, faces, slots, settings) is ours, sent by the host over the transport. Joining =
+`JoinLobby` + our handshake to the lobby owner. "Join An Existing Game" is the **lobby browser**:
+`RequestLobbyList` filtered on `game` and `ver` (worldwide distance), shown in the game's own box: host,
+players x/4, races, money, weapons, country and an estimated ping (`EstimatePingTimeFromLocalHost` on the
+host's ping location); games that are racing are greyed. **Invites:** rich presence `connect` + F2 in the
+waiting room opens Steam's invite overlay; `GameLobbyJoinRequested_t` (overlay accept) and
+`GameRichPresenceJoinRequested_t` (friends list "Join game") put an invite entry at the top of the list and,
+when the player is on the Steam lobby screen, join it directly (an Esc injected into dr.exe's menu loop).
+
+**Fake Steam for tests** (`DR_TEST=1` + `DR_FAKE_STEAM=<dir>`): the same `steam.c` interface over UDP loopback
+(ports 27900+, Steam id `0x01100001000000xx|port`); a lobby is a file `lobby-<id>.txt` in that folder,
+rewritten every second (stale after 5 s); `DR_FAKE_LAG`, `DR_FAKE_JITTER`, `DR_FAKE_LOSS` (ms, ms, %) shape
+every datagram; `DR_FAKE_JOIN_REQUEST=1` fires an invite for the first lobby seen. `lan2.ps1 -Steam` runs the
+whole netgame test through it (menus, lobby list, join, races, standings).
+
+**Real Steam smoke test** `mod/test/steam-smoke.ps1` (skips when Steam is not running): one background
+instance with `DR_STEAM_SMOKE=1` inits Steam (app 480), creates a lobby tagged `ver=<ver>-smoke` (so players
+never see it), lists until it finds itself, leaves, and logs `steam smoke: PASS`.
+
+```
+.\mod\test\lan2.ps1 -Players 2 -Races 2 -Steam -Lag 60 -Jitter 40 -Loss 3   PASS (round trip ~200 ms; 114 resends
+                                                   of 1485 packets, was 485 without selective acks)
+.\mod\test\lan2.ps1 -Players 4 -Races 1 -Steam -Invite -Lag 40 -Jitter 20 -Loss 2   PASS (joined by invite)
+.\mod\test\lan2.ps1 -Players 4 -Races 2 -Steam     PASS
+.\mod\test\lan2.ps1 -Players 3 -Drop -Steam -Lag 50 -Jitter 20   PASS (dropped player reported, all back)
+.\mod\test\lan2.ps1 -Players 2 -Races 3            PASS (LAN)
+.\mod\test\lan2.ps1 -Players 3 -Drop               PASS (LAN)
+.\mod\test\steam-smoke.ps1                         PASS: real Steam: init (app 480), create a public lobby, list it, leave
+```
+
+## 3c. Manual test with two PCs (Peter)
+
+Laptop = the joiner (its own Steam account), the other PC hosts. Both: Steam running and logged in, mod 0.4.0
+installed (`install.cmd`) in the Steam game, the same version in the main menu.
+
+1. **Host (other PC):** Multiplayer Race -> **Steam Game** -> name -> Enter. The chat shows "connected to the
+   Steam lobby". Initialize A New Game -> 3 races -> Initialize Game. Shift+Tab: the Steam overlay must appear
+   over the borderless window (note if it does not).
+2. **Joiner (laptop):** Multiplayer Race -> Steam Game -> Join An Existing Game. The host's game must be listed
+   with name, 1/4, races, country and a ping. Enter -> the host's waiting room shows the joiner; host presses
+   Enter. Play all 3 races: cars smooth, no "connection lost", same finish order and standings on both PCs.
+3. **Invite:** host again; F2 in the waiting room -> invite the laptop's account. On the laptop (on the Steam
+   Game screen) accept in the overlay -> straight into the waiting room. Repeat with "Join game" from the
+   laptop's friends list on the host.
+4. **Drop:** in a race, close the game on the laptop (Alt+F4): the host must see "Multiplayer connection lost"
+   within ~10 s and get back to the network page.
+5. **No Steam:** quit Steam on the laptop, start the game: "Steam Game (...)" greyed with a reason; LAN still
+   works.
+
+Send both `%USERPROFILE%\Documents\My Games\Death Rally\dr-online.log` files (they contain your Steam names;
+do not commit them). The log has a line every 10 s of the race with bytes, datagrams, trimmed control bytes
+and the round trip.
+
 ## 4. Plan and effort (agent-days, rough)
 
 **(a) LAN via UDP - 2 to 3 weeks** (done in 0.3.0, section 3)
@@ -173,7 +265,7 @@ name, the standings before each race and at the end; the test compares them betw
    the port broke in MP paths it never ran (the per-frame control stream, timers, `CONNECTION_TYPE` checks),
    race receive stall patch, desync/"connection lost" diagnostics in the log, 3-4 player test.
 
-**(b) Steam (Spacewar 480) - +1.5 to 2.5 weeks after (a)**
+**(b) Steam (Spacewar 480) - +1.5 to 2.5 weeks after (a)** (done in 0.4.0, section 3b)
 
 `steam_api.dll` loaded by our DLL; the same transport sends to every lobby member through
 `ISteamNetworkingMessages` (relay, reliable channel); `ISteamMatchmaking` lobbies replace the broadcast

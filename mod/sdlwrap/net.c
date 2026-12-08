@@ -1,4 +1,4 @@
-/* net.c - LAN multiplayer transport: dr.exe's own network game logic over UDP.
+/* net.c - multiplayer transport: dr.exe's own network game logic over LAN (UDP) or Steam (steam.c).
  *
  * dr.exe still has the DOS multiplayer logic (lobby chat, race state exchange, results); the 2009 port cut the
  * IPX layer under it into two empty stubs (0x43c720 "ret", 0x43c4b0 "return 0") and never allocated the
@@ -10,62 +10,78 @@
  *    the in-page, or into the per-player pages during a race), send one byte (the per-tick control byte),
  *    the barrier (all machines exchange a record and wait for each other) and the sort that hands the
  *    records out, reset/wait;
- *  - UDP underneath, run by a background thread (so a peer that is loading a track still acks and stays
- *    alive): LAN broadcast discovery of hosted games, a broadcast lobby for chat, and inside a netgame a
- *    reliable, ordered stream per peer (sequence numbers, cumulative acks, resend), so the byte stream each
- *    machine sees is exactly what the DOS game expected from IPX on a quiet LAN.
+ *  - datagrams underneath, run by a background thread (so a peer that is loading a track still acks and stays
+ *    alive): on LAN a UDP socket (broadcast discovery of hosted games, a broadcast lobby for chat), on Steam
+ *    ISteamNetworkingMessages through the relay (steam.c; lobbies replace the broadcast). Inside a netgame
+ *    each peer gets a reliable, ordered stream (sequence numbers, cumulative acks, resend with a timeout from
+ *    the measured round trip), so the byte stream each machine sees is exactly what the DOS game expected
+ *    from IPX on a quiet LAN. The same code runs over both links; only the address differs.
+ *  - per frame batching: the race's control byte and state record of one tick go out in one datagram (the
+ *    DOS game sent every byte on its own), and acks ride along with data.
+ *  - internet comfort in the race: control bytes that piled up after a late burst are trimmed (the remote car
+ *    would otherwise stay behind by that many ticks for the rest of the race), and a peer the transport
+ *    declared lost is reported to the race at once (0xfd, dr.exe's own "connection lost").
  *
- * The setup screens (host/join, the network page) are in lan.c. See docs/netcode.md.
+ * The setup screens (host/join, the network page, the Steam lobby browser) are in lan.c. See docs/netcode.md.
  */
 #include "dronline.h"
 #include "drgame.h"
 #include "net.h"
 #include <winsock2.h>
 #include <ws2tcpip.h>
+#include <mmsystem.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 /* ---------------------------------------------------------------- protocol */
 
-#define PROTO 1                         /* bump when the wire format changes: other versions are not listed */
+#define PROTO 2                         /* bump when the wire format changes: other versions are not listed */
 enum { T_LOBBY = 1, T_ADVERT, T_JOIN, T_ROSTER, T_LEAVE, T_CLOSED, T_START, T_START_ACK, T_DATA, T_ACK };
-enum { K_BYTES = 0, K_BARRIER = 1 };
+enum { K_BYTES = 0, K_BARRIER = 1, K_ORDER = 2 };
 
 #pragma pack(push, 1)
 typedef struct { char magic[3]; uint8_t proto, type, pad[3]; uint32_t from, to; } Hdr;
 typedef struct { Hdr h; uint32_t seq; uint8_t data[1]; } PktLobby;
 typedef struct { Hdr h; char name[12]; uint8_t players, open, races, weapons; int32_t money; char version[16]; } PktAdvert;
 typedef struct { Hdr h; char name[12]; } PktJoin;
-typedef struct { Hdr h; uint8_t n, pad[3]; uint32_t ids[NET_MAXP]; char names[NET_MAXP][12]; } PktRoster;
-typedef struct { uint32_t ip; uint16_t port; } WireAddr;
+typedef struct { Hdr h; uint8_t n, pad[3]; uint32_t ids[NET_MAXP]; char names[NET_MAXP][12]; NetSettings s; } PktRoster;
+typedef struct { uint32_t ip; uint16_t port; uint8_t kind, pad; uint64_t sid; } WireAddr;
 typedef struct { Hdr h; NetSettings s; uint8_t n, pad[3]; uint32_t ids[NET_MAXP]; char names[NET_MAXP][12]; WireAddr addr[NET_MAXP]; } PktStart;
-typedef struct { Hdr h; uint32_t seq, ack; uint8_t kind; uint16_t len; uint8_t data[1]; } PktData;
-typedef struct { Hdr h; uint32_t ack; } PktAck;
+typedef struct { Hdr h; uint32_t seq, ack, sack; uint8_t kind; uint16_t len; uint8_t data[1]; } PktData;
+typedef struct { Hdr h; uint32_t ack, sack; } PktAck;
 #pragma pack(pop)
 
-#define MAXDATA 1200                    /* payload of one reliable packet */
+#define MAXDATA 1100                    /* payload of one reliable packet: one datagram, also on the Steam relay */
 #define TXWIN 1024                      /* unacked packets per peer */
 #define RXWIN 256                       /* out-of-order packets kept per peer */
 #define QSZ (256 * 1024)                /* delivered bytes per peer, waiting for the game */
-#define RTO_MS 120
+#define RTO_START 200                   /* resend timeout before the first round trip was measured */
+#define RTO_MIN 60
+#define RTO_MAX 2000
 #define LOST_MS 10000
 #define PRESTART_TIMEOUT_MS 6000
+#define FLUSH_MS 20                     /* race: the state record waits for the tick's control byte, at most this long */
+#define ACK_DELAY_MS 20                 /* an ack waits this long for data to ride on */
+#define CTRL_KEEP 2                     /* race: queued control bytes of a peer beyond 4 are trimmed to this */
 
-typedef struct { uint32_t seq; DWORD sent; uint16_t len; uint8_t kind; uint8_t data[MAXDATA]; } TxPkt;
+typedef struct { uint32_t seq; DWORD sent; uint16_t len; uint8_t kind, tries, sacked; uint8_t data[MAXDATA]; } TxPkt;
 typedef struct { uint32_t seq; uint16_t len; uint8_t kind; uint8_t data[MAXDATA]; } RxPkt;
 
 typedef struct {
     uint32_t id;
     char name[12];
-    struct sockaddr_in addr;
-    BOOL lost, lost_reported;
+    NetAddr addr;
+    BOOL lost, lost_reported, fd_sent;
     DWORD last_rx;
     uint32_t tx_next, tx_acked;         /* next seq to assign; all seq <= tx_acked are acked */
     TxPkt *tx;                          /* [TXWIN] by seq % TXWIN */
     uint32_t rx_next;                   /* next seq expected */
     RxPkt *rxo;                         /* [RXWIN] by seq % RXWIN */
     uint8_t *q; uint32_t q_r, q_w;      /* delivered netpage bytes */
+    uint8_t pend[MAXDATA]; int npend; DWORD pend_t;   /* bytes waiting to be batched into one packet */
+    DWORD ack_due;                      /* a received packet not acked yet (0: none) */
+    int srtt, rttvar;                   /* measured round trip (ms), 0: none yet */
 } Peer;
 
 /* a barrier instance: every machine sends one record, numbered by the count of barriers done before */
@@ -74,27 +90,31 @@ typedef struct { uint32_t seq; BOOL have[NET_MAXP]; uint16_t len[NET_MAXP]; uint
 
 static CRITICAL_SECTION g_cs;
 static SOCKET g_sock = INVALID_SOCKET;
-static volatile BOOL g_quit;
+static BOOL g_started;
+static int g_mode = NET_LAN;
 static int g_port_base = 20480, g_slot = -1;   /* 20480 = 0x5000, the DOS game's IPX socket */
 static BOOL g_loopback_only;                    /* tests: bind 127.0.0.1, no broadcast (no firewall prompt) */
 static uint32_t g_id;
 static char g_name[12];
 
-/* lobby: broadcast chat bytes, everybody on the LAN who chose "LAN Game" */
+/* lobby: chat bytes (LAN: broadcast to everybody who chose "LAN Game"; Steam: the members of our game) */
 static BOOL g_lobby;
 static uint32_t g_lobby_seq;
 static struct { uint32_t id, seq; } g_lobby_seen[32];
 static uint8_t *g_lobby_q; static uint32_t g_lobby_r, g_lobby_w;
 
 /* hosting / joining (before the start) */
-static int g_role;                              /* 0 none, 1 host, 2 joiner */
-static NetSettings g_host_settings;
+static int g_role;                              /* 0 none, 1 host, 2 joiner, 3 host starting */
+static NetSettings g_host_settings, g_join_settings;
 static NetMember g_members[NET_MAXP]; static int g_nmembers;   /* host: [0] = us; joiner: roster from host */
-static uint32_t g_join_host; static struct sockaddr_in g_join_addr;
+static uint32_t g_join_host; static NetAddr g_join_addr;
 static int g_join_state;                        /* NJ_* */
 static DWORD g_join_last;
-static NetGame g_games[16]; static int g_ngames;
+static NetGame g_games[16]; static int g_ngames;          /* LAN adverts */
+static NetGame g_sgames[16]; static int g_nsgames;        /* Steam lobby list */
+static NetGame g_invite; static BOOL g_invite_new;        /* Steam: accepted invite */
 static PktStart g_start_pkt; static BOOL g_start_acked[NET_MAXP];
+static BOOL g_steam_hosting;
 
 /* the netgame session */
 static BOOL g_session;
@@ -106,12 +126,32 @@ static uint32_t g_bar_seq;                      /* barriers completed */
 static BOOL g_bar_active;
 static int g_bar_done_slot = -1;                /* the slot of the last completed barrier (for the sort) */
 static uint8_t g_last_rec[NET_MAXP][0x400]; static uint16_t g_last_len[NET_MAXP];   /* lost peers */
+static uint32_t g_host_order[NET_MAXP]; static int g_host_norder; static BOOL g_host_order_new;
 
-static uint32_t g_stat_tx, g_stat_rx, g_stat_resend;
-static int g_race_tx, g_race_rx[4];                  /* race traffic, logged every 10 s */
+static uint32_t g_stat_tx, g_stat_rx, g_stat_resend, g_stat_dgram;
+static int g_race_tx, g_race_rx[4], g_race_trim; static uint32_t g_race_dgram, g_race_pkts;   /* race traffic, logged every 10 s */
 static BOOL g_race_new;                              /* a race is about to start (GO barrier) */
 
-/* ---------------------------------------------------------------- socket */
+/* ---------------------------------------------------------------- addresses and the link */
+
+static NetAddr addr_of(const struct sockaddr_in *s)
+{
+    NetAddr a; memset(&a, 0, sizeof a);
+    a.kind = NET_LAN; a.ip = s->sin_addr.s_addr; a.port = s->sin_port;
+    return a;
+}
+
+static NetAddr addr_steam(uint64_t sid) { NetAddr a; memset(&a, 0, sizeof a); a.kind = NET_STEAM; a.sid = sid; return a; }
+
+static BOOL is_loopback(const NetAddr *a) { return a->kind == NET_LAN && (ntohl(a->ip) >> 24) == 127; }
+
+static BOOL addr_eq(const NetAddr *a, const NetAddr *b)
+{
+    return a->kind == b->kind && (a->kind == NET_STEAM ? a->sid == b->sid : a->ip == b->ip && a->port == b->port);
+}
+
+static WireAddr wire_of(const NetAddr *a) { WireAddr w; memset(&w, 0, sizeof w); w.ip = a->ip; w.port = a->port; w.kind = a->kind; w.sid = a->sid; return w; }
+static NetAddr addr_of_wire(const WireAddr *w) { NetAddr a; memset(&a, 0, sizeof a); a.ip = w->ip; a.port = w->port; a.kind = w->kind; a.sid = w->sid; return a; }
 
 static void hdr(Hdr *h, int type, uint32_t to)
 {
@@ -119,29 +159,32 @@ static void hdr(Hdr *h, int type, uint32_t to)
     h->pad[0] = h->pad[1] = h->pad[2] = 0; h->from = g_id; h->to = to;
 }
 
-static void send_to(const struct sockaddr_in *a, const void *p, int n)
+static void send_to(const NetAddr *a, const void *p, int n)
 {
-    if (g_sock != INVALID_SOCKET) sendto(g_sock, (const char *)p, n, 0, (const struct sockaddr *)a, sizeof *a);
+    g_stat_dgram++;
+    if (a->kind == NET_STEAM) { steam_send(a->sid, p, n); return; }
+    if (g_sock == INVALID_SOCKET) return;
+    struct sockaddr_in s = { 0 };
+    s.sin_family = AF_INET; s.sin_addr.s_addr = a->ip; s.sin_port = a->port;
+    sendto(g_sock, (const char *)p, n, 0, (const struct sockaddr *)&s, sizeof s);
 }
 
-/* to every instance on this PC (loopback, the 8 ports) and on the LAN (broadcast) */
+/* LAN: to every instance on this PC (loopback, the 8 ports) and on the LAN (broadcast) */
 static void send_all_ports(const void *p, int n)
 {
     for (int i = 0; i < 8; i++) {
         if (i == g_slot) continue;
-        struct sockaddr_in a = { 0 };
-        a.sin_family = AF_INET; a.sin_port = htons((u_short)(g_port_base + i));
-        a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        NetAddr a; memset(&a, 0, sizeof a);
+        a.kind = NET_LAN; a.port = htons((u_short)(g_port_base + i));
+        a.ip = htonl(INADDR_LOOPBACK);
         send_to(&a, p, n);
-        if (!g_loopback_only) { a.sin_addr.s_addr = htonl(INADDR_BROADCAST); send_to(&a, p, n); }
+        if (!g_loopback_only) { a.ip = htonl(INADDR_BROADCAST); send_to(&a, p, n); }
     }
 }
 
-static BOOL is_loopback(const struct sockaddr_in *a) { return (ntohl(a->sin_addr.s_addr) >> 24) == 127; }
-
 static DWORD WINAPI net_thread(void *arg);
 
-BOOL net_open(void)
+static BOOL lan_socket(void)
 {
     if (g_sock != INVALID_SOCKET) return TRUE;
     WSADATA w; if (WSAStartup(MAKEWORD(2, 2), &w)) return FALSE;
@@ -163,17 +206,29 @@ BOOL net_open(void)
     }
     if (g_slot < 0) { closesocket(s); dr_log("net: no free UDP port in %d..%d", g_port_base, g_port_base + 7); return FALSE; }
     g_sock = s;
+    dr_log("net: UDP port %d%s", g_port_base + g_slot, g_loopback_only ? " (loopback only)" : "");
+    return TRUE;
+}
+
+/* the transport for LAN or Steam; the thread, our id and the queues are made once */
+BOOL net_open(int mode)
+{
+    if (mode == NET_LAN && !lan_socket()) return FALSE;
+    if (mode == NET_STEAM && !steam_start()) return FALSE;
+    g_mode = mode;
+    if (g_started) return TRUE;
     LARGE_INTEGER t; QueryPerformanceCounter(&t);
     g_id = (uint32_t)(t.QuadPart ^ (GetCurrentProcessId() << 16) ^ GetTickCount());
     if (!g_id) g_id = 1;
     if (!g_lobby_q) g_lobby_q = malloc(QSZ);
-    g_quit = FALSE;
+    g_started = TRUE;
     HANDLE th = CreateThread(NULL, 0, net_thread, NULL, 0, NULL);
     if (th) CloseHandle(th);
-    dr_log("net: UDP port %d%s, id %08x", g_port_base + g_slot, g_loopback_only ? " (loopback only)" : "", g_id);
+    dr_log("net: transport started (%s), id %08x", mode == NET_STEAM ? "Steam" : "LAN", g_id);
     return TRUE;
 }
 
+int net_mode(void) { return g_mode; }
 uint32_t net_id(void) { return g_id; }
 void net_set_name(const char *name) { snprintf(g_name, sizeof g_name, "%s", name); }
 
@@ -189,10 +244,23 @@ static void q_put(uint8_t *q, uint32_t *w, uint32_t r, const uint8_t *d, int n)
     }
 }
 
+/* the packets after the first missing one that did arrive: bit i = rx_next + 1 + i (selective ack) */
+static uint32_t sack_bits(const Peer *p)
+{
+    uint32_t bits = 0;
+    for (int i = 0; i < 32; i++) {
+        uint32_t s = p->rx_next + 1 + i;
+        const RxPkt *r = &p->rxo[s % RXWIN];
+        if (r->kind != 0xff && r->seq == s) bits |= 1u << i;
+    }
+    return bits;
+}
+
 static void send_ack(Peer *p)
 {
-    PktAck a; hdr(&a.h, T_ACK, p->id); a.ack = p->rx_next - 1;
+    PktAck a; hdr(&a.h, T_ACK, p->id); a.ack = p->rx_next - 1; a.sack = sack_bits(p);
     send_to(&p->addr, &a, sizeof a);
+    p->ack_due = 0;
 }
 
 static void tx_send(Peer *p, TxPkt *t)
@@ -200,10 +268,50 @@ static void tx_send(Peer *p, TxPkt *t)
     uint8_t buf[sizeof(PktData) + MAXDATA];
     PktData *d = (PktData *)buf;
     hdr(&d->h, T_DATA, p->id);
-    d->seq = t->seq; d->ack = p->rx_next - 1; d->kind = t->kind; d->len = t->len;
+    d->seq = t->seq; d->ack = p->rx_next - 1; d->sack = sack_bits(p); d->kind = t->kind; d->len = t->len;
     memcpy(d->data, t->data, t->len);
     send_to(&p->addr, buf, (int)(offsetof(PktData, data) + t->len));
     t->sent = GetTickCount();
+    if (t->tries < 255) t->tries++;
+    p->ack_due = 0;                     /* the ack rode along */
+}
+
+static int rto(const Peer *p)
+{
+    if (!p->srtt) return RTO_START;
+    int r = p->srtt + 4 * p->rttvar + 10;
+    return r < RTO_MIN ? RTO_MIN : r > RTO_MAX ? RTO_MAX : r;
+}
+
+/* an ack from the peer: everything up to ack arrived, and the packets in sack after the first missing one.
+ * Those are not resent (no go-back-N after one lost datagram); the missing one is resent at once when two
+ * later ones arrived (fast retransmit: a stall of one round trip, not a resend timeout). The round trip is
+ * measured on packets sent once. */
+static void on_ack(Peer *p, uint32_t ack, uint32_t sack)
+{
+    if ((int32_t)(ack - p->tx_acked) > 0 && (int32_t)(ack - p->tx_next) < 0) {
+        TxPkt *t = &p->tx[ack % TXWIN];
+        if (t->seq == ack && t->tries == 1) {
+            int m = (int)(GetTickCount() - t->sent);
+            if (!p->srtt) { p->srtt = m > 0 ? m : 1; p->rttvar = m / 2; }
+            else { int e = m - p->srtt; p->srtt += e / 8; if (!p->srtt) p->srtt = 1; p->rttvar += ((e < 0 ? -e : e) - p->rttvar) / 4; }
+        }
+        p->tx_acked = ack;
+    }
+    if (!sack || ack != p->tx_acked) return;
+    int later = 0;
+    for (int i = 0; i < 32; i++) {
+        if (!(sack & 1u << i)) continue;
+        uint32_t s = ack + 2 + i;
+        if ((int32_t)(s - p->tx_next) >= 0) break;
+        TxPkt *t = &p->tx[s % TXWIN];
+        if (t->seq == s) t->sacked = 1;
+        later++;
+    }
+    TxPkt *miss = &p->tx[(ack + 1) % TXWIN];
+    DWORD now = GetTickCount();
+    if (later >= 2 && miss->seq == ack + 1 && (int32_t)(ack + 1 - p->tx_next) < 0 && !miss->sacked &&
+        now - miss->sent > (DWORD)(p->srtt / 2 + 5)) { tx_send(p, miss); g_stat_resend++; }
 }
 
 /* caller holds g_cs */
@@ -213,6 +321,11 @@ static void deliver(Peer *p, int slot, int kind, const uint8_t *d, int n)
 {
     if (kind == K_BYTES) q_put(p->q, &p->q_w, p->q_r, d, n);
     else if (kind == K_BARRIER) bar_store(slot, d, n);
+    else if (kind == K_ORDER && slot == 0) {
+        g_host_norder = n / 4 > NET_MAXP ? NET_MAXP : n / 4;
+        memcpy(g_host_order, d, g_host_norder * 4);
+        g_host_order_new = TRUE;
+    }
     g_stat_rx++;
 }
 
@@ -220,10 +333,9 @@ static void on_data(int slot, const PktData *d, int n)
 {
     Peer *p = &g_peer[slot];
     if (n < (int)offsetof(PktData, data) || d->len > MAXDATA || (int)offsetof(PktData, data) + d->len > n) return;
-    /* ack of our packets */
-    if ((int32_t)(d->ack - p->tx_acked) > 0 && (int32_t)(d->ack - p->tx_next) < 0) p->tx_acked = d->ack;
+    on_ack(p, d->ack, d->sack);
     uint32_t s = d->seq;
-    if ((int32_t)(s - p->rx_next) < 0) { send_ack(p); return; }          /* duplicate */
+    if ((int32_t)(s - p->rx_next) < 0) { send_ack(p); return; }         /* duplicate: our ack was lost */
     if (s - p->rx_next >= RXWIN) return;                                 /* too far ahead */
     if (s == p->rx_next) {
         deliver(p, slot, d->kind, d->data, d->len);
@@ -235,14 +347,26 @@ static void on_data(int slot, const PktData *d, int n)
             r->seq = 0; r->kind = 0xff;
             p->rx_next++;
         }
+        if (!p->ack_due) p->ack_due = GetTickCount();                   /* acked with our next data */
     } else {
         RxPkt *r = &p->rxo[s % RXWIN];
         r->seq = s; r->len = d->len; r->kind = d->kind; memcpy(r->data, d->data, d->len);
+        if (!p->ack_due) p->ack_due = GetTickCount();                   /* the gap goes back in the next sack */
     }
-    send_ack(p);
 }
 
-/* game thread: queue one reliable packet to one peer; waits (pumping) while its window is full */
+/* caller holds g_cs: one reliable packet to one peer; FALSE when its window is full */
+static BOOL rel_try(Peer *p, int kind, const uint8_t *data, int n)
+{
+    if (p->tx_next - p->tx_acked > TXWIN - 1) return FALSE;
+    TxPkt *t = &p->tx[p->tx_next % TXWIN];
+    t->seq = p->tx_next++; t->kind = (uint8_t)kind; t->len = (uint16_t)n; t->tries = 0; t->sacked = 0; memcpy(t->data, data, n);
+    tx_send(p, t);
+    g_stat_tx++;
+    return TRUE;
+}
+
+/* game thread: one reliable packet to one peer; waits (pumping) while its window is full */
 static void rel_send(int slot, int kind, const uint8_t *data, int n)
 {
     Peer *p = &g_peer[slot];
@@ -250,8 +374,9 @@ static void rel_send(int slot, int kind, const uint8_t *data, int n)
     for (;;) {
         EnterCriticalSection(&g_cs);
         if (p->lost || !p->tx) { LeaveCriticalSection(&g_cs); return; }
-        if (p->tx_next - p->tx_acked <= TXWIN - 1) break;
+        BOOL ok = rel_try(p, kind, data, n);
         LeaveCriticalSection(&g_cs);
+        if (ok) return;
         if (GetTickCount() - t0 > 3000) {
             EnterCriticalSection(&g_cs); p->lost = TRUE; LeaveCriticalSection(&g_cs);
             dr_log("net: %s does not take our data (window full): lost", p->name);
@@ -259,23 +384,50 @@ static void rel_send(int slot, int kind, const uint8_t *data, int n)
         }
         Sleep(1);
     }
-    TxPkt *t = &p->tx[p->tx_next % TXWIN];
-    t->seq = p->tx_next++; t->kind = (uint8_t)kind; t->len = (uint16_t)n; memcpy(t->data, data, n);
-    tx_send(p, t);
-    g_stat_tx++;
-    LeaveCriticalSection(&g_cs);
 }
 
-static void session_send(int kind, const uint8_t *data, int n)
+/* game thread: the batched bytes of a peer go out now (in order, before anything sent after) */
+static void pend_flush(int slot)
 {
-    for (int off = 0; off < n; off += MAXDATA) {
-        int len = n - off > MAXDATA ? MAXDATA : n - off;
-        for (int s = 0; s < g_count; s++) if (s != g_my_slot) rel_send(s, kind, data + off, len);
+    uint8_t tmp[MAXDATA]; int n;
+    EnterCriticalSection(&g_cs);
+    Peer *p = &g_peer[slot];
+    n = p->npend; if (n) memcpy(tmp, p->pend, n);
+    p->npend = 0;
+    LeaveCriticalSection(&g_cs);
+    if (n) rel_send(slot, K_BYTES, tmp, n);
+}
+
+/* game thread: bytes to every peer, batched: they go out with the next flush (at the latest FLUSH_MS later) */
+static void session_bytes(const uint8_t *data, int n, BOOL now)
+{
+    for (int s = 0; s < g_count; s++) {
+        if (s == g_my_slot) continue;
+        int off = 0;
+        while (off < n) {
+            EnterCriticalSection(&g_cs);
+            Peer *p = &g_peer[s];
+            if (p->lost || !p->tx) { LeaveCriticalSection(&g_cs); break; }
+            int space = MAXDATA - p->npend;
+            if (!space) { LeaveCriticalSection(&g_cs); pend_flush(s); continue; }
+            int take = n - off < space ? n - off : space;
+            if (!p->npend) p->pend_t = GetTickCount();
+            memcpy(p->pend + p->npend, data + off, take);
+            p->npend += take; off += take;
+            LeaveCriticalSection(&g_cs);
+        }
+        if (now) pend_flush(s);
     }
 }
 
+/* game thread: a record (barrier, finish order) to every peer, after the bytes queued before it */
+static void session_record(int kind, const uint8_t *data, int n)
+{
+    for (int s = 0; s < g_count; s++) if (s != g_my_slot) { pend_flush(s); rel_send(s, kind, data, n); }
+}
+
 static void my_address(int slot, uint32_t id, uint8_t out[10]);
-static void session_begin(const PktStart *st, int my_slot, const struct sockaddr_in *host_addr)
+static void session_begin(const PktStart *st, int my_slot, const NetAddr *host_addr)
 {
     EnterCriticalSection(&g_cs);
     for (int i = 0; i < NET_MAXP; i++) peer_free(&g_peer[i]);
@@ -284,15 +436,15 @@ static void session_begin(const PktStart *st, int my_slot, const struct sockaddr
     for (int i = 0; i < BAR_SLOTS; i++) g_bar[i].seq = 0xffffffff;
     g_bar_seq = 0; g_bar_active = FALSE; g_bar_done_slot = -1;
     memset(g_last_len, 0, sizeof g_last_len);
+    g_host_norder = 0; g_host_order_new = FALSE;
     for (int i = 0; i < g_count; i++) {
         Peer *p = &g_peer[i];
         p->id = st->ids[i];
         memcpy(p->name, st->names[i], 11);
         if (i == my_slot) continue;
-        p->addr.sin_family = AF_INET;
-        p->addr.sin_addr.s_addr = st->addr[i].ip; p->addr.sin_port = st->addr[i].port;
+        p->addr = addr_of_wire(&st->addr[i]);
         /* the host saw this member on loopback: it runs on the host's PC, which we reach at host_addr */
-        if (host_addr && is_loopback(&p->addr) && !is_loopback(host_addr)) p->addr.sin_addr = host_addr->sin_addr;
+        if (host_addr && is_loopback(&p->addr) && host_addr->kind == NET_LAN && !is_loopback(host_addr)) p->addr.ip = host_addr->ip;
         p->tx = calloc(TXWIN, sizeof(TxPkt)); p->rxo = calloc(RXWIN, sizeof(RxPkt)); p->q = malloc(QSZ);
         for (int k = 0; k < RXWIN; k++) p->rxo[k].kind = 0xff;
         p->tx_next = 1; p->tx_acked = 0; p->rx_next = 1;
@@ -301,7 +453,7 @@ static void session_begin(const PktStart *st, int my_slot, const struct sockaddr
     g_session = TRUE;
     if (OWN_ADDR_PTR) my_address(my_slot, g_id, OWN_ADDR_PTR);   /* what the pre-race barrier sends */
     LeaveCriticalSection(&g_cs);
-    dr_log("net: netgame session: %d players, we are slot %d", g_count, my_slot);
+    dr_log("net: netgame session (%s): %d players, we are slot %d", g_mode == NET_STEAM ? "Steam" : "LAN", g_count, my_slot);
 }
 
 void net_session_end(void)
@@ -310,11 +462,16 @@ void net_session_end(void)
     EnterCriticalSection(&g_cs);
     for (int i = 0; i < g_count; i++) if (i != g_my_slot && g_peer[i].tx) { PktJoin l; hdr(&l.h, T_LEAVE, g_peer[i].id); memcpy(l.name, g_name, 12); send_to(&g_peer[i].addr, &l, sizeof l); }
     g_session = FALSE;
+    char rtt[80] = ""; int o = 0;
+    for (int i = 0; i < g_count; i++) if (i != g_my_slot && g_peer[i].tx) o += snprintf(rtt + o, sizeof rtt - o, " %s %d ms", g_peer[i].name, g_peer[i].srtt);
     for (int i = 0; i < NET_MAXP; i++) peer_free(&g_peer[i]);
     g_role = 0; g_nmembers = 0;
     g_lobby_r = g_lobby_w;                       /* lobby lines from during the netgame are old news */
     LeaveCriticalSection(&g_cs);
-    dr_log("net: netgame session ended (sent %u, received %u packets, %u resends)", g_stat_tx, g_stat_rx, g_stat_resend);
+    if (g_steam_hosting) { g_steam_hosting = FALSE; steam_host(FALSE); }
+    if (g_mode == NET_STEAM) steam_status("In the Death Rally Online lobby");
+    dr_log("net: netgame session ended (sent %u, received %u packets, %u resends, %u datagrams; round trip%s)",
+           g_stat_tx, g_stat_rx, g_stat_resend, g_stat_dgram, rtt);
 }
 
 BOOL net_in_session(void) { return g_session; }
@@ -338,7 +495,7 @@ int net_take_lost(void)
 
 void net_lobby(BOOL on)
 {
-    if (on && !net_open()) return;
+    if (on && !net_open(g_mode)) return;
     g_lobby = on;
     if (!on) { EnterCriticalSection(&g_cs); g_lobby_r = g_lobby_w; LeaveCriticalSection(&g_cs); }
 }
@@ -347,7 +504,7 @@ static int member_index(uint32_t id) { for (int i = 0; i < g_nmembers; i++) if (
 
 BOOL net_host_open(const NetSettings *s)
 {
-    if (!net_open()) return FALSE;
+    if (!net_open(g_mode)) return FALSE;
     EnterCriticalSection(&g_cs);
     g_host_settings = *s;
     g_nmembers = 1;
@@ -355,7 +512,8 @@ BOOL net_host_open(const NetSettings *s)
     g_members[0].id = g_id; memcpy(g_members[0].name, g_name, 12);
     g_role = 1;
     LeaveCriticalSection(&g_cs);
-    dr_log("net: hosting: %d races, money %d, weapons %d", s->races, s->money, s->weapons);
+    if (g_mode == NET_STEAM) { g_steam_hosting = TRUE; steam_host(TRUE); steam_status("Hosting a Death Rally Online game"); }
+    dr_log("net: hosting (%s): %d races, money %d, weapons %d", g_mode == NET_STEAM ? "Steam lobby" : "LAN", s->races, s->money, s->weapons);
     return TRUE;
 }
 
@@ -374,6 +532,7 @@ void net_host_close(void)
     for (int i = 1; i < g_nmembers; i++) { Hdr h; hdr(&h, T_CLOSED, g_members[i].id); for (int k = 0; k < 3; k++) send_to(&g_members[i].addr, &h, sizeof h); }
     g_role = 0; g_nmembers = 0;
     LeaveCriticalSection(&g_cs);
+    if (g_steam_hosting) { g_steam_hosting = FALSE; steam_host(FALSE); steam_status("In the Death Rally Online lobby"); }
     dr_log("net: hosted game closed");
 }
 
@@ -386,7 +545,7 @@ BOOL net_host_start(const NetSettings *s)
     st->s = *s; st->n = (uint8_t)g_nmembers;
     for (int i = 0; i < g_nmembers; i++) {
         st->ids[i] = g_members[i].id; memcpy(st->names[i], g_members[i].name, 12);
-        st->addr[i].ip = g_members[i].addr.sin_addr.s_addr; st->addr[i].port = g_members[i].addr.sin_port;
+        st->addr[i] = wire_of(&g_members[i].addr);
     }
     memset(g_start_acked, 0, sizeof g_start_acked);
     g_start_acked[0] = TRUE;
@@ -399,11 +558,12 @@ BOOL net_host_start(const NetSettings *s)
         for (int i = 1; i < st->n; i++) if (!g_start_acked[i]) all = FALSE;
         LeaveCriticalSection(&g_cs);
         if (all) break;
-        if (GetTickCount() - t0 > 5000) { dr_log("net: not every player acked the start, going on"); break; }
+        if (GetTickCount() - t0 > 8000) { dr_log("net: not every player acked the start, going on"); break; }
         Sleep(10);
     }
     session_begin(st, 0, NULL);
     EnterCriticalSection(&g_cs); g_role = 0; LeaveCriticalSection(&g_cs);
+    if (g_mode == NET_STEAM) steam_status("Racing in Death Rally Online");
     return TRUE;
 }
 
@@ -411,31 +571,45 @@ int net_games(NetGame *out, int max)
 {
     EnterCriticalSection(&g_cs);
     int n = 0;
-    for (int i = 0; i < g_ngames; i++)
-        if (GetTickCount() - g_games[i].seen < 2500 && n < max) out[n++] = g_games[i];
+    DWORD now = GetTickCount();
+    if (g_mode == NET_STEAM) {
+        if (g_invite.invite && n < max) out[n++] = g_invite;       /* an invite first */
+        for (int i = 0; i < g_nsgames && n < max; i++) {
+            if (g_invite.invite && g_sgames[i].addr.sid == g_invite.addr.sid) { out[0].lobby = g_sgames[i].lobby; continue; }
+            if (now - g_sgames[i].seen < 20000) out[n++] = g_sgames[i];
+        }
+    } else
+        for (int i = 0; i < g_ngames; i++)
+            if (now - g_games[i].seen < 2500 && n < max) out[n++] = g_games[i];
     LeaveCriticalSection(&g_cs);
     return n;
 }
 
-void net_search(BOOL on) { if (on) net_open(); }
+void net_search(BOOL on)
+{
+    if (on) net_open(g_mode);
+    if (g_mode == NET_STEAM) steam_list(on);
+}
 
-BOOL net_join(uint32_t host)
+BOOL net_join(const NetGame *g)
 {
     EnterCriticalSection(&g_cs);
-    int k; for (k = 0; k < g_ngames && g_games[k].host_id != host; k++) {}
-    if (k == g_ngames) { LeaveCriticalSection(&g_cs); return FALSE; }
-    g_join_host = host; g_join_addr = g_games[k].addr;
+    g_join_host = g->host_id; g_join_addr = g->addr;
+    memset(&g_join_settings, 0, sizeof g_join_settings);
+    g_join_settings.races = g->races; g_join_settings.money = g->money; g_join_settings.weapons = g->weapons;
     g_join_state = NJ_ASKING; g_join_last = GetTickCount();
     g_nmembers = 0;
     g_role = 2;
-    PktJoin j; hdr(&j.h, T_JOIN, host); memcpy(j.name, g_name, 12);
+    PktJoin j; hdr(&j.h, T_JOIN, g->host_id); memcpy(j.name, g_name, 12);
     send_to(&g_join_addr, &j, sizeof j);
+    if (g->invite) { g_invite.invite = 0; }
     LeaveCriticalSection(&g_cs);
-    dr_log("net: asking to join %08x", host);
+    dr_log("net: asking to join %s's game (%08x%s)", g->host[0] ? g->host : g->persona, g->host_id, g->addr.kind == NET_STEAM ? ", Steam" : "");
     return TRUE;
 }
 
 int net_join_state(void) { return g_join_state; }
+const NetSettings *net_join_settings(void) { return &g_join_settings; }
 
 void net_join_leave(void)
 {
@@ -443,11 +617,91 @@ void net_join_leave(void)
     if (g_role == 2) { PktJoin l; hdr(&l.h, T_LEAVE, g_join_host); memcpy(l.name, g_name, 12); for (int k = 0; k < 3; k++) send_to(&g_join_addr, &l, sizeof l); }
     g_role = 0; g_join_state = NJ_NONE; g_nmembers = 0;
     LeaveCriticalSection(&g_cs);
+    if (g_join_addr.kind == NET_STEAM) steam_close(g_join_addr.sid);
+}
+
+BOOL net_has_invite(void) { return g_invite_new; }
+
+BOOL net_take_invite(NetGame *g)
+{
+    EnterCriticalSection(&g_cs);
+    BOOL r = g_invite_new && g_invite.invite;
+    if (r) *g = g_invite;
+    g_invite_new = FALSE;
+    LeaveCriticalSection(&g_cs);
+    return r;
+}
+
+/* ---------------------------------------------------------------- Steam (steam.c's thread) */
+
+static void on_packet(const uint8_t *buf, int n, const NetAddr *from);
+
+void net_steam_packet(uint64_t from, const uint8_t *data, int n)
+{
+    if (!g_started) return;
+    NetAddr a = addr_steam(from);
+    EnterCriticalSection(&g_cs);
+    on_packet(data, n, &a);
+    LeaveCriticalSection(&g_cs);
+}
+
+void net_steam_games(const NetGame *g, int n)
+{
+    EnterCriticalSection(&g_cs);
+    g_nsgames = n > 16 ? 16 : n;
+    memcpy(g_sgames, g, g_nsgames * sizeof *g);
+    for (int i = 0; i < g_nsgames; i++) g_sgames[i].seen = GetTickCount();
+    LeaveCriticalSection(&g_cs);
+}
+
+void net_steam_join_request(uint64_t host, uint64_t lobby)
+{
+    if (!host || host == steam_me()) return;
+    EnterCriticalSection(&g_cs);
+    memset(&g_invite, 0, sizeof g_invite);
+    g_invite.addr = addr_steam(host); g_invite.lobby = lobby;
+    g_invite.invite = 1; g_invite.open = 1; g_invite.ping = -1;
+    snprintf(g_invite.persona, sizeof g_invite.persona, "%s", steam_friend_name(host));
+    snprintf(g_invite.version, sizeof g_invite.version, "%s", DR_VERSION);
+    for (int i = 0; i < g_nsgames; i++)          /* listed already: take its details */
+        if (g_sgames[i].addr.sid == host) { g_invite = g_sgames[i]; g_invite.invite = 1; }
+    g_invite.seen = GetTickCount();
+    g_invite_new = TRUE;
+    LeaveCriticalSection(&g_cs);
+    dr_log("net: Steam invite / join request: %s's game", g_invite.persona);
+}
+
+void net_steam_failed(uint64_t sid)
+{
+    EnterCriticalSection(&g_cs);
+    if (g_session)
+        for (int i = 0; i < g_count; i++)
+            if (i != g_my_slot && g_peer[i].addr.kind == NET_STEAM && g_peer[i].addr.sid == sid && !g_peer[i].lost) {
+                g_peer[i].lost = TRUE; dr_log("net: Steam connection to %s failed: lost", g_peer[i].name);
+            }
+    if (g_role == 2 && g_join_addr.kind == NET_STEAM && g_join_addr.sid == sid && g_join_state != NJ_STARTED) {
+        g_join_state = NJ_CLOSED; dr_log("net: Steam connection to the host failed");
+    }
+    LeaveCriticalSection(&g_cs);
+}
+
+/* host: the lobby data the Steam lobby browser shows (steam.c sends only changes) */
+static void steam_advert(void)
+{
+    char kv[512];
+    const NetSettings *s = g_session ? &g_settings : &g_host_settings;
+    int players = g_session ? g_count : g_nmembers;
+    snprintf(kv, sizeof kv, "game=death-rally-online\nver=%s\nproto=%d\nhid=%08x\nhost=%s\nplayers=%d\nopen=%d\nraces=%d\nmoney=%d\n"
+             "weapons=%d\nstate=%s\nrace=%d\n", DR_VERSION, PROTO, g_id, g_name, players, !g_session && players < NET_MAXP,
+             s->races, s->money, s->weapons, g_session ? "racing" : "open", g_session ? MP_RACE_INDEX + 1 : 0);
+    steam_lobby_data(kv);
 }
 
 /* ---------------------------------------------------------------- the network thread */
 
-static void on_packet(const uint8_t *buf, int n, const struct sockaddr_in *from)
+static void lobby_bytes(const uint8_t *d, int n) { q_put(g_lobby_q, &g_lobby_w, g_lobby_r, d, n); }
+
+static void on_packet(const uint8_t *buf, int n, const NetAddr *from)
 {
     if (n < (int)sizeof(Hdr)) return;
     const Hdr *h = (const Hdr *)buf;
@@ -462,11 +716,13 @@ static void on_packet(const uint8_t *buf, int n, const struct sockaddr_in *from)
         if (k == 32) { k = free_k >= 0 ? free_k : (int)(h->from % 32); g_lobby_seen[k].id = h->from; g_lobby_seen[k].seq = 0; }
         if (l->seq <= g_lobby_seen[k].seq) return;       /* the loopback/broadcast twin */
         g_lobby_seen[k].seq = l->seq;
-        q_put(g_lobby_q, &g_lobby_w, g_lobby_r, l->data, n - (int)offsetof(PktLobby, data));
+        lobby_bytes(l->data, n - (int)offsetof(PktLobby, data));
+        if (g_mode == NET_STEAM && (g_role == 1 || g_role == 3))   /* host: to the other members of our game */
+            for (int i = 1; i < g_nmembers; i++) if (g_members[i].id != h->from) send_to(&g_members[i].addr, buf, n);
         return;
     }
     case T_ADVERT: {
-        if (n < (int)sizeof(PktAdvert)) return;
+        if (n < (int)sizeof(PktAdvert) || from->kind != NET_LAN) return;
         const PktAdvert *a = (const PktAdvert *)buf;
         int k; for (k = 0; k < g_ngames && g_games[k].host_id != h->from; k++) {}
         if (k == g_ngames) {
@@ -494,7 +750,7 @@ static void on_packet(const uint8_t *buf, int n, const struct sockaddr_in *from)
             memset(&g_members[k], 0, sizeof g_members[k]);
             g_members[k].id = h->from; g_members[k].addr = *from;
             memcpy(g_members[k].name, j->name, 11);
-            dr_log("net: %s (%08x) joined our game", g_members[k].name, h->from);
+            dr_log("net: %s (%08x) joined our game%s", g_members[k].name, h->from, from->kind == NET_STEAM ? " through Steam" : "");
         }
         if (!is_loopback(&g_members[k].addr) && is_loopback(from)) g_members[k].addr = *from;
         g_members[k].seen = GetTickCount();
@@ -511,7 +767,9 @@ static void on_packet(const uint8_t *buf, int n, const struct sockaddr_in *from)
         return;
     }
     case T_ROSTER: {
-        if (g_role != 2 || h->from != g_join_host || n < (int)sizeof(PktRoster)) return;
+        if (g_role != 2 || n < (int)sizeof(PktRoster)) return;
+        if (g_join_host ? h->from != g_join_host : !addr_eq(from, &g_join_addr)) return;
+        g_join_host = h->from;                           /* known now when we came by an invite */
         const PktRoster *r = (const PktRoster *)buf;
         g_nmembers = r->n > NET_MAXP ? NET_MAXP : r->n;
         BOOL in = FALSE;
@@ -519,6 +777,7 @@ static void on_packet(const uint8_t *buf, int n, const struct sockaddr_in *from)
             g_members[i].id = r->ids[i]; memcpy(g_members[i].name, r->names[i], 11); g_members[i].name[11] = 0;
             if (r->ids[i] == g_id) in = TRUE;
         }
+        g_join_settings = r->s;
         if (g_join_state == NJ_ASKING || g_join_state == NJ_IN) g_join_state = in ? NJ_IN : NJ_ASKING;
         g_join_last = GetTickCount();
         return;
@@ -536,9 +795,10 @@ static void on_packet(const uint8_t *buf, int n, const struct sockaddr_in *from)
         if (me < 0) return;
         g_start_pkt = *st;
         /* our own entry for the host: the address we reach it at */
-        g_start_pkt.addr[0].ip = from->sin_addr.s_addr; g_start_pkt.addr[0].port = from->sin_port;
+        g_start_pkt.addr[0] = wire_of(from);
         session_begin(&g_start_pkt, me, from);   /* the lock is recursive */
         g_join_state = NJ_STARTED; g_role = 0;
+        if (g_mode == NET_STEAM) steam_status("Racing in Death Rally Online");
         return;
     }
     case T_START_ACK:
@@ -550,10 +810,10 @@ static void on_packet(const uint8_t *buf, int n, const struct sockaddr_in *from)
             if (i == g_my_slot || g_peer[i].id != h->from || !g_peer[i].tx) continue;
             Peer *p = &g_peer[i];
             p->last_rx = GetTickCount();
-            if (!is_loopback(&p->addr) || is_loopback(from)) p->addr = *from;
+            if (from->kind == NET_LAN && (!is_loopback(&p->addr) || is_loopback(from))) p->addr = *from;
             if (h->type == T_ACK) {
                 const PktAck *a = (const PktAck *)buf;
-                if (n >= (int)sizeof *a && (int32_t)(a->ack - p->tx_acked) > 0 && (int32_t)(a->ack - p->tx_next) < 0) p->tx_acked = a->ack;
+                if (n >= (int)sizeof *a) on_ack(p, a->ack, a->sack);
             } else on_data(i, (const PktData *)buf, n);
             return;
         }
@@ -566,23 +826,27 @@ static void periodic(void)
 {
     static DWORD last_ad, last_roster, last_join, last_ping, last_start;
     DWORD now = GetTickCount();
-    if (g_role == 1 && now - last_ad >= 500) {                      /* host: advertise, roster to members */
+    if ((g_role == 1 || (g_session && g_steam_hosting)) && now - last_ad >= 500) {   /* host: advertise */
         last_ad = now;
-        PktAdvert a; memset(&a, 0, sizeof a); hdr(&a.h, T_ADVERT, 0);
-        memcpy(a.name, g_name, 11); a.players = (uint8_t)g_nmembers; a.open = g_nmembers < NET_MAXP;
-        a.races = g_host_settings.races; a.weapons = g_host_settings.weapons; a.money = g_host_settings.money;
-        snprintf(a.version, sizeof a.version, "%s", DR_VERSION);
-        send_all_ports(&a, sizeof a);
-        for (int i = 1; i < g_nmembers; i++)
-            if (now - g_members[i].seen > PRESTART_TIMEOUT_MS) {
-                dr_log("net: %s went silent, removed from our game", g_members[i].name);
-                memmove(&g_members[i], &g_members[i + 1], (g_nmembers - i - 1) * sizeof g_members[0]); g_nmembers--; i--;
-            }
+        if (g_mode == NET_STEAM) steam_advert();
+        else if (g_role == 1) {
+            PktAdvert a; memset(&a, 0, sizeof a); hdr(&a.h, T_ADVERT, 0);
+            memcpy(a.name, g_name, 11); a.players = (uint8_t)g_nmembers; a.open = g_nmembers < NET_MAXP;
+            a.races = g_host_settings.races; a.weapons = g_host_settings.weapons; a.money = g_host_settings.money;
+            snprintf(a.version, sizeof a.version, "%s", DR_VERSION);
+            send_all_ports(&a, sizeof a);
+        }
+        if (g_role == 1)
+            for (int i = 1; i < g_nmembers; i++)
+                if (now - g_members[i].seen > PRESTART_TIMEOUT_MS) {
+                    dr_log("net: %s went silent, removed from our game", g_members[i].name);
+                    memmove(&g_members[i], &g_members[i + 1], (g_nmembers - i - 1) * sizeof g_members[0]); g_nmembers--; i--;
+                }
     }
-    if (g_role == 1 && now - last_roster >= 300) {
+    if (g_role == 1 && now - last_roster >= 300) {                  /* host: the roster to the members */
         last_roster = now;
         PktRoster r; memset(&r, 0, sizeof r); hdr(&r.h, T_ROSTER, 0);
-        r.n = (uint8_t)g_nmembers;
+        r.n = (uint8_t)g_nmembers; r.s = g_host_settings;
         for (int i = 0; i < g_nmembers; i++) { r.ids[i] = g_members[i].id; memcpy(r.names[i], g_members[i].name, 12); }
         for (int i = 1; i < g_nmembers; i++) { r.h.to = g_members[i].id; send_to(&g_members[i].addr, &r, sizeof r); }
     }
@@ -592,15 +856,15 @@ static void periodic(void)
             PktJoin j; hdr(&j.h, T_JOIN, g_join_host); memcpy(j.name, g_name, 12);
             send_to(&g_join_addr, &j, sizeof j);
         }
-        if (now - g_join_last > PRESTART_TIMEOUT_MS) { g_join_state = NJ_CLOSED; dr_log("net: the host went silent"); }
+        DWORD limit = g_join_addr.kind == NET_STEAM && g_join_state == NJ_ASKING ? 15000 : PRESTART_TIMEOUT_MS;
+        if (now - g_join_last > limit) { g_join_state = NJ_CLOSED; dr_log("net: the host went silent"); }
     }
     if (g_role == 3 && now - last_start >= 150) {                   /* host: the start until acked */
         last_start = now;
         for (int i = 1; i < g_start_pkt.n; i++) {
             if (g_start_acked[i]) continue;
-            struct sockaddr_in a = { 0 }; a.sin_family = AF_INET;
-            a.sin_addr.s_addr = g_start_pkt.addr[i].ip; a.sin_port = g_start_pkt.addr[i].port;
-            g_start_pkt.h.to = g_start_pkt.ids[i]; hdr(&g_start_pkt.h, T_START, g_start_pkt.ids[i]);
+            NetAddr a = addr_of_wire(&g_start_pkt.addr[i]);
+            hdr(&g_start_pkt.h, T_START, g_start_pkt.ids[i]);
             send_to(&a, &g_start_pkt, sizeof g_start_pkt);
         }
     }
@@ -611,13 +875,18 @@ static void periodic(void)
             Peer *p = &g_peer[i];
             if (i == g_my_slot || !p->tx || p->lost) continue;
             if (now - p->last_rx > LOST_MS) { p->lost = TRUE; dr_log("net: %s silent for %d s: connection lost", p->name, LOST_MS / 1000); continue; }
-            BOOL quiet = now - p->last_rx > 1000;        /* nothing heard for a second: back off */
-            int budget = quiet ? 8 : 64; DWORD rto = quiet ? 1000 : RTO_MS;
+            /* batched bytes the game did not flush itself (a control byte on its own) */
+            if (p->npend && now - p->pend_t >= FLUSH_MS && rel_try(p, K_BYTES, p->pend, p->npend)) p->npend = 0;
+            /* nothing heard for a second: back off to one probe (the oldest unacked packet) per second */
+            BOOL quiet = now - p->last_rx > 1000;
+            int budget = quiet ? 1 : 64; DWORD to = quiet ? 1000 : (DWORD)rto(p);
             for (uint32_t s = p->tx_acked + 1; s != p->tx_next && budget; s++) {
                 TxPkt *t = &p->tx[s % TXWIN];
-                if (now - t->sent >= rto) { tx_send(p, t); g_stat_resend++; budget--; }
+                if (!t->sacked && now - t->sent >= to) { tx_send(p, t); g_stat_resend++; budget--; }
+                if (quiet && !t->sacked) break;
             }
-            if (ping) send_ack(p);
+            if (p->ack_due && now - p->ack_due >= ACK_DELAY_MS) send_ack(p);
+            else if (ping) send_ack(p);
         }
     }
 }
@@ -626,21 +895,26 @@ static DWORD WINAPI net_thread(void *arg)
 {
     (void)arg;
     static uint8_t buf[0x2000];
-    while (!g_quit) {
-        fd_set r; FD_ZERO(&r); FD_SET(g_sock, &r);
-        struct timeval tv = { 0, 10000 };
-        if (select(0, &r, NULL, NULL, &tv) > 0) {
-            for (;;) {
-                struct sockaddr_in from; int fl = sizeof from;
-                int n = recvfrom(g_sock, (char *)buf, sizeof buf, 0, (struct sockaddr *)&from, &fl);
-                if (n == SOCKET_ERROR) { if (WSAGetLastError() == WSAEMSGSIZE || WSAGetLastError() == WSAECONNRESET) continue; break; }
-                EnterCriticalSection(&g_cs);
-                on_packet(buf, n, &from);
-                LeaveCriticalSection(&g_cs);
-                u_long avail = 0; ioctlsocket(g_sock, FIONREAD, &avail);
-                if (!avail) break;
+    timeBeginPeriod(1);                  /* the batching and ack timers want ~1 ms sleeps */
+    for (;;) {
+        int wait_ms = g_session ? 2 : 10;
+        if (g_sock != INVALID_SOCKET) {
+            fd_set r; FD_ZERO(&r); FD_SET(g_sock, &r);
+            struct timeval tv = { 0, wait_ms * 1000 };
+            if (select(0, &r, NULL, NULL, &tv) > 0) {
+                for (;;) {
+                    struct sockaddr_in from; int fl = sizeof from;
+                    int n = recvfrom(g_sock, (char *)buf, sizeof buf, 0, (struct sockaddr *)&from, &fl);
+                    if (n == SOCKET_ERROR) { if (WSAGetLastError() == WSAEMSGSIZE || WSAGetLastError() == WSAECONNRESET) continue; break; }
+                    NetAddr a = addr_of(&from);
+                    EnterCriticalSection(&g_cs);
+                    if (g_mode == NET_LAN) on_packet(buf, n, &a);
+                    LeaveCriticalSection(&g_cs);
+                    u_long avail = 0; ioctlsocket(g_sock, FIONREAD, &avail);
+                    if (!avail) break;
+                }
             }
-        }
+        } else Sleep(wait_ms);
         EnterCriticalSection(&g_cs);
         periodic();
         LeaveCriticalSection(&g_cs);
@@ -666,19 +940,29 @@ static BOOL pages_alloc(void)
     return TRUE;
 }
 
+/* the lobby bytes outside a netgame: LAN broadcast; Steam: to the members of the game we host or joined */
+static void lobby_send(PktLobby *l, int n)
+{
+    if (g_mode == NET_LAN) { if (g_sock != INVALID_SOCKET) send_all_ports(l, n); return; }
+    EnterCriticalSection(&g_cs);
+    if (g_role == 1 || g_role == 3) for (int i = 1; i < g_nmembers; i++) send_to(&g_members[i].addr, l, n);
+    else if (g_role == 2) send_to(&g_join_addr, l, n);
+    LeaveCriticalSection(&g_cs);
+}
+
 /* [___618c4h] send what the game wrote into its out-page: to the netgame, or the lobby when there is none */
 void __cdecl net_flush(void)
 {
     NetPage *o = PAGE_OUT;
-    if (!o || o->read_p == o->write_p) return;
+    if (!o) return;
     static uint8_t tmp[sizeof(PktLobby) + 0x1000];
     int n = 0;
     while (o->read_p != o->write_p && n < 0x1000) tmp[sizeof(PktLobby) + n++] = o->data[o->read_p++ & 0xfff];
-    if (g_session) session_send(K_BYTES, tmp + sizeof(PktLobby), n);
-    else if (g_lobby && g_sock != INVALID_SOCKET) {
+    if (g_session) { session_bytes(tmp + sizeof(PktLobby), n, !RACE_RUNNING); g_race_tx += n; }
+    else if (n && g_lobby) {
         PktLobby *l = (PktLobby *)(tmp + sizeof(PktLobby) - offsetof(PktLobby, data));
         hdr(&l->h, T_LOBBY, 0); l->seq = ++g_lobby_seq;
-        send_all_ports(l, (int)offsetof(PktLobby, data) + n);
+        lobby_send(l, (int)offsetof(PktLobby, data) + n);
     }
 }
 
@@ -700,16 +984,23 @@ void __cdecl net_poll(void)
     net_flush();
 }
 
-/* the player of a race car: ours, or the peer whose address the pre-race exchange put in the car's table row */
-static const char *car_player(int car)
+/* the slot of the player of a race car (ours, or the peer whose address the pre-race exchange put in the car's
+ * table row), -1 when unknown */
+static int car_slot(int car)
 {
-    if (car == MY_CAR) return g_name;
+    if (car == MY_CAR) return g_my_slot;
     for (int i = 0; i < g_count; i++) {
         if (i == g_my_slot) continue;
         uint8_t a[10]; my_address(i, g_peer[i].id, a);
-        if (!memcmp(PEER_ADDR_TABLE + car * 10, a, 10)) return g_peer[i].name;
+        if (!memcmp(PEER_ADDR_TABLE + car * 10, a, 10)) return i;
     }
-    return "?";
+    return -1;
+}
+
+static const char *car_player(int car)
+{
+    int s = car_slot(car);
+    return s == g_my_slot ? g_name : s >= 0 ? g_peer[s].name : "?";
 }
 
 /* Places from the finish order: a remote car's progress comes in periodic state records, so a car that
@@ -731,6 +1022,61 @@ static void places_by_finish(const int *order, int nfin, int n)
     for (int a = 0; a < nrest; a++) CAR_PLACE(rest[a]) = (uint8_t)(nfin + a + 1);
 }
 
+/* The host decides the finish order: two cars crossing the line within one state-record period can arrive in
+ * either order on another machine. The host sends its order at every finish; the others put the cars the host
+ * has seen finish first, in the host's order, then their own later finishes. */
+static void apply_host_order(int *order, int nfin, int n)
+{
+    int merged[4], m = 0;
+    for (int k = 0; k < g_host_norder; k++)
+        for (int f = 0; f < nfin; f++) {
+            int s = car_slot(order[f]);
+            if (s >= 0 && g_peer[s].id == g_host_order[k]) merged[m++] = order[f];
+            else if (s == g_my_slot && g_id == g_host_order[k]) merged[m++] = order[f];
+        }
+    for (int f = 0; f < nfin; f++) {
+        BOOL in = FALSE;
+        for (int k = 0; k < m; k++) if (merged[k] == order[f]) in = TRUE;
+        if (!in) merged[m++] = order[f];
+    }
+    if (memcmp(merged, order, nfin * sizeof *order)) {
+        char line[160]; int o = 0;
+        for (int k = 0; k < m; k++) o += snprintf(line + o, sizeof line - o, " %s", car_player(merged[k]));
+        dr_log("net: the host's finish order:%s", line);
+    }
+    memcpy(order, merged, nfin * sizeof *order);
+    places_by_finish(order, nfin, n);
+}
+
+/* control bytes of a peer that piled up in its page (a late burst after a gap) are trimmed to CTRL_KEEP: the
+ * race takes one per tick, so a backlog would keep the remote car's input that many ticks late for good. The
+ * state records (authoritative position) stay. Only known tokens are parsed; anything else ends the scan. */
+static void trim_controls(NetPage *pg)
+{
+    uint8_t tok[0x1000]; int ntok = 0, nctrl = 0, avail = (uint16_t)(pg->write_p - pg->read_p) & 0xfff;
+    for (int i = 0; i < avail; ) {
+        uint8_t b = pg->data[(pg->read_p + i) & 0xfff];
+        int len = b < 0x80 ? 1 : b == 0xfe ? 19 : (b == 0xd3 || b == 0xc5) ? 8 : (b == 0xfd || b == 0xfc) ? 1 : 0;
+        if (!len || i + len > avail) break;
+        if (b < 0x80) nctrl++;
+        i += len;
+    }
+    if (nctrl <= 4) return;
+    int drop = nctrl - CTRL_KEEP;
+    for (int i = 0; i < avail; ) {
+        uint8_t b = pg->data[(pg->read_p + i) & 0xfff];
+        int len = b < 0x80 ? 1 : b == 0xfe ? 19 : (b == 0xd3 || b == 0xc5) ? 8 : (b == 0xfd || b == 0xfc) ? 1 : 0;
+        if (!len || i + len > avail) len = avail - i;               /* the rest as it is */
+        if (b < 0x80 && drop > 0 && len == 1) { drop--; i++; continue; }
+        for (int k = 0; k < len; k++) tok[ntok++] = pg->data[(pg->read_p + i + k) & 0xfff];
+        i += len;
+    }
+    g_race_trim += avail - ntok;
+    for (int k = 0; k < ntok; k++) pg->data[(pg->read_p + k) & 0xfff] = tok[k];
+    for (int k = ntok; k < avail; k++) pg->data[(pg->read_p + k) & 0xfff] = 0;
+    pg->write_p = (uint16_t)(pg->read_p + ntok);
+}
+
 /* The race, watched from its receive loop: every finish is logged with the player's name (the tests compare
  * the finish order between machines), plus the traffic every 10 s. Test mode only: DR_LAN_TEST_FINISH=<s> puts
  * our car on the last checkpoint of its last lap <s> seconds (+1 s per slot) after GO, so a scripted race
@@ -741,24 +1087,41 @@ static void race_watch(void)
     if (g_race_new) { g_race_new = FALSE; running = 0; }
     if (test_finish < 0) { const char *e = getenv("DR_LAN_TEST_FINISH"); test_finish = g_test && e ? atoi(e) : 0; }
     if (!RACE_RUNNING) { running = 0; return; }
-    if (!running) { running = 1; finished = 0; nfin = 0; go = last = GetTickCount(); }
+    if (!running) {
+        running = 1; finished = 0; nfin = 0; go = last = GetTickCount();
+        EnterCriticalSection(&g_cs); g_host_norder = 0; g_host_order_new = FALSE; LeaveCriticalSection(&g_cs);
+        g_race_dgram = g_stat_dgram; g_race_pkts = g_stat_tx;
+    }
     int n = NUM_OF_CARS > 4 ? 4 : NUM_OF_CARS;
     if (GetTickCount() - last >= 10000) {
         last = GetTickCount();
         char line[200]; int o = 0;
         for (int i = 0; i < n; i++)
             o += snprintf(line + o, sizeof line - o, " [%s %d,%d lap %d]", car_player(i), (int)CAR_X(i), (int)CAR_Y(i), CAR_LAP(i));
-        dr_log("net: race cars%s; 10 s: sent %d bytes, received %d %d %d %d", line, g_race_tx, g_race_rx[0], g_race_rx[1],
-               g_race_rx[2], g_race_rx[3]);
-        g_race_tx = 0; memset(g_race_rx, 0, sizeof g_race_rx);
+        int rtt = 0;
+        for (int i = 0; i < g_count; i++) if (i != g_my_slot && g_peer[i].srtt > rtt) rtt = g_peer[i].srtt;
+        dr_log("net: race cars%s; 10 s: sent %d bytes in %u data packets, %u datagrams with acks, received %d %d %d %d, %d control bytes trimmed, round trip %d ms",
+               line, g_race_tx, g_stat_tx - g_race_pkts, g_stat_dgram - g_race_dgram, g_race_rx[0], g_race_rx[1], g_race_rx[2], g_race_rx[3], g_race_trim, rtt);
+        g_race_tx = 0; memset(g_race_rx, 0, sizeof g_race_rx); g_race_trim = 0; g_race_dgram = g_stat_dgram; g_race_pkts = g_stat_tx;
     }
+    BOOL changed = FALSE;
     for (int i = 0; i < n; i++)
         if (CAR_FINISHED(i) && !(finished & 1 << i)) {
             finished |= 1 << i;
             order[nfin++] = i;
+            changed = TRUE;
             places_by_finish(order, nfin, n);
             dr_log("net: finish %s (car %d%s) place %d", car_player(i), i, i == MY_CAR ? ", ours" : "", CAR_PLACE(i));
         }
+    if (g_my_slot == 0 && changed && g_count > 1) {                  /* host: our order to everybody */
+        uint32_t ids[4];
+        for (int k = 0; k < nfin; k++) { int s = car_slot(order[k]); ids[k] = s == g_my_slot ? g_id : s >= 0 ? g_peer[s].id : 0; }
+        session_record(K_ORDER, (const uint8_t *)ids, nfin * 4);
+    }
+    EnterCriticalSection(&g_cs);
+    BOOL host_new = g_host_order_new; g_host_order_new = FALSE;
+    LeaveCriticalSection(&g_cs);
+    if (g_my_slot != 0 && (host_new || (changed && g_host_norder))) apply_host_order(order, nfin, n);
     if (test_finish && !(finished & 1 << MY_CAR) && GetTickCount() - go > (DWORD)(test_finish + g_my_slot) * 1000)
         { CAR_LAP(MY_CAR) = (uint8_t)NUM_OF_LAPS; CAR_CHECKPOINT(MY_CAR) = NUM_CHECKPOINTS; }
 }
@@ -772,21 +1135,27 @@ void __cdecl net_poll_players(void)
     EnterCriticalSection(&g_cs);
     for (int i = 0; i < g_count; i++) {
         Peer *p = &g_peer[i];
-        if (i == g_my_slot || !p->q || p->q_r == p->q_w) continue;
+        if (i == g_my_slot || !p->q) continue;
         uint8_t a[10]; my_address(i, p->id, a);
         int k; for (k = 0; k < 4 && memcmp(PEER_ADDR_TABLE + k * 10, a, 10); k++) {}
         if (k == 4) continue;            /* not routable yet (before the pre-race barrier): keep it */
         NetPage *pg = PAGE_PLAYER[k];
         while (p->q_r != p->q_w) { pg->data[pg->write_p++ & 0xfff] = p->q[p->q_r++ % QSZ]; g_race_rx[k]++; }
+        if (RACE_RUNNING) {
+            trim_controls(pg);
+            /* lost by the transport (silence, Steam session failure, left): dr.exe's "connection lost" now */
+            if (p->lost && !p->fd_sent) { p->fd_sent = TRUE; pg->data[pg->write_p++ & 0xfff] = 0xfd; dr_log("net: %s lost: told the race", p->name); }
+        }
     }
     LeaveCriticalSection(&g_cs);
 }
 
-/* [___61418h] one byte straight to everybody (the per-tick control byte, 0xfd/0xfc race events) */
+/* [___61418h] one byte to everybody (the per-tick control byte, 0xfd/0xfc race events): it ends the tick, so
+ * it goes out at once, together with the state record the race queued before it (one datagram per tick) */
 void __cdecl net_send_byte(int b)
 {
     uint8_t c = (uint8_t)b;
-    if (g_session) { session_send(K_BYTES, &c, 1); g_race_tx++; }
+    if (g_session) { session_bytes(&c, 1, TRUE); g_race_tx++; }
 }
 
 /* [___60a84h] before a barrier: empty pages */
@@ -833,7 +1202,7 @@ int __cdecl net_barrier(int phase, int n, const void *data, int len)
         bar_store(g_my_slot, rec, 7 + len);
         LeaveCriticalSection(&g_cs);
         g_bar_active = TRUE;
-        session_send(K_BARRIER, rec, 7 + len);
+        session_record(K_BARRIER, rec, 7 + len);
         dr_log("net: barrier %u (phase %d, %d bytes): waiting for %d machines", seq, phase, len, n);
     }
     EnterCriticalSection(&g_cs);
@@ -868,7 +1237,7 @@ int __cdecl net_sort(int len, uint8_t **vp)
     if (PAGE_IN) PAGE_IN->write_p = PAGE_IN->read_p = 0;
     if (len == 10) {                                 /* pre-race address exchange: what is still queued is old */
         EnterCriticalSection(&g_cs);
-        for (int i = 0; i < g_count; i++) if (i != g_my_slot && g_peer[i].q) g_peer[i].q_r = g_peer[i].q_w;
+        for (int i = 0; i < g_count; i++) if (i != g_my_slot && g_peer[i].q) { g_peer[i].q_r = g_peer[i].q_w; g_peer[i].fd_sent = FALSE; }
         LeaveCriticalSection(&g_cs);
         for (int k = 0; k < 4; k++) if (PAGE_PLAYER[k]) PAGE_PLAYER[k]->write_p = PAGE_PLAYER[k]->read_p = 0;
     }
@@ -883,10 +1252,10 @@ int __cdecl net_sort(int len, uint8_t **vp)
     return g_my_slot;
 }
 
-/* [___61cd0h] "open the network": pages, socket, our address; 1 = ok */
+/* [___61cd0h] "open the network": pages, transport, our address; 1 = ok */
 int __cdecl net_init(void)
 {
-    if (!pages_alloc() || !net_open()) { MP_ERROR = 0x65; return 0; }
+    if (!pages_alloc() || !net_open(g_mode)) { MP_ERROR = 0x65; return 0; }
     my_address(g_session ? g_my_slot : 0, g_id, OWN_ADDR_PTR);
     return 1;
 }

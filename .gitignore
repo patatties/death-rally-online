@@ -22,3 +22,4 @@
 *.bmp
 *.dll
 *.zip
+!/mod/steam/steam_api.dll

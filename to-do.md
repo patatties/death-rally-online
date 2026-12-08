@@ -7,7 +7,6 @@ The single list of open work (see CLAUDE.md). Newest decisions first within each
 - [ ] Go for the public repo `patatties/death-rally-online` and the first release v0.1.0
       (`mod\release.ps1 -Publish`, coordinator). Everything is prepared and tested locally (update test against a
       fake GitHub passes); nothing is pushed yet.
-- [ ] Steam app ID for multiplayer: Spacewar 480 (recommended) or Death Rally's own 358270 (docs/research.md).
 - [ ] Resolution: sharper scaling is done (0.2.0, branch feature/scaling); a wider race view on top of it?
       Assessment in docs/research.md 5b (1-3 weeks, risky; recommended only after multiplayer).
 
@@ -66,19 +65,32 @@ The single list of open work (see CLAUDE.md). Newest decisions first within each
 - [x] Background test `mod\test\lan2.ps1` (2-4 instances on loopback, scripted host/join, races finished by a
       test-only hook, finish order and standings compared between machines; `-Drop` kills a player mid-race)
 - [ ] Try LAN between two real PCs with Peter (Windows firewall prompt on first host, broadcast on his network)
-- [ ] Two cars crossing the line within a state-record period can still be ordered differently on two machines:
-      let the host decide the finish order (send it at race end) if it shows up in play
-- [ ] Control bytes go out one UDP packet each (~70/s per peer): batch per frame before Steam (relay budget)
+- [x] 0.4.0: the host decides the finish order (sent when a car finishes; clients apply it)
+- [x] 0.4.0: control bytes and state records batched per frame (one datagram per tick per peer), acks ride on
+      data, selective acks + fast retransmit, adaptive resend timeout
 - [ ] A player who leaves between races (not in a race) is reported only by our lobby line; check dr.exe's
       shop wait loop handles it as well as the race does
 - [ ] Late input / input delay for comfort if needed (as GTA2's rollback work)
 
-## Phase 3 - Steam
+## Phase 3 - Steam (0.4.0)
 
-- [ ] steam_api.dll (Valve's redistributable) loaded by our DLL; Spacewar 480 unless Peter decides otherwise
-- [ ] Packets over ISteamNetworkingMessages (relay), Steam lobbies, invites (join from the friends list)
-- [ ] Lobby browser in the game's network page (fits the original UI)
-- [ ] Steam overlay in the borderless OpenGL window
+- [x] steam_api.dll (Valve's redistributable, mod\steam) loaded on demand when Steam Game is chosen; app 480
+      (Spacewar, setting `steam_appid`); "Steam Game (<why>)" greyed when Steam is not running
+- [x] Packets over ISteamNetworkingMessages (relay), same reliable streams as LAN; jitter-tolerant race receive
+      (backlog trimming, no stall), "connection lost" when a peer is declared lost
+- [x] Public Steam lobbies tagged with game key + version; lobby browser in "Join An Existing Game" (host,
+      players x/4, races, money, weapons, country, ping; racing games greyed)
+- [x] Invites: F2 in the waiting room (overlay invite dialog), overlay accept and friends-list "Join game"
+      (rich presence `connect`) while on the Steam Game screen
+- [x] Fake Steam backend over UDP for tests (`lan2.ps1 -Steam`, with `-Lag -Jitter -Loss -Invite`) and a real
+      Steam smoke test (`mod\test\steam-smoke.ps1`)
+- [ ] Peter: the manual 2-PC Steam test (docs/netcode.md section 3c): lobby browser, race, invite, drop
+- [ ] Steam overlay in the borderless OpenGL window: check on real hardware (Shift+Tab, invite dialog)
+- [ ] An invite accepted while Death Rally is not running (or not on the Steam Game screen) makes Steam start
+      Spacewar: handle `+connect_lobby` on the command line / keep the invite until Steam Game is chosen
+- [ ] Remote cars over the internet move in steps when records are late: interpolate between state records if
+      Peter's test shows it
+- [ ] Joining a game that is already racing (as spectator or next race)? Now greyed in the list
 
 ## Later / ideas
 

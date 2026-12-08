@@ -1,11 +1,17 @@
 /* lan.c - the multiplayer setup screens the 2009 port cut, rebuilt in the game's own style with dr.exe's own
  * menu, box, font and chat functions: "Multiplayer Race" in the main menu opens the network page again.
  *
- * Network page (menu 2):  Initialize A New Game   host a LAN game: settings (menu 4), then the waiting room
- *                         Join An Existing Game   the games found on the LAN (broadcast), join, wait for the start
+ * Network page (menu 2):  Initialize A New Game   host a game: settings (menu 4), then the waiting room
+ *                                                  (Steam: a public lobby; F2 opens Steam's invite dialog)
+ *                         Join An Existing Game   LAN: the games found by broadcast; Steam: the lobby browser
+ *                                                  (public games of this mod version, host, players, races,
+ *                                                  ping and country); join, wait for the start
  *                         LAN Game / Leave LAN    name and face, then the LAN lobby (chat with F1)
- *                         Steam Game              later (phase 3b)
+ *                         Steam Game / Leave Steam   the same over Steam (greyed with the reason when Steam
+ *                                                  is not running or steam_api.dll is missing)
  * In a netgame the first two rows become Continue Current Game / Abort Current Game, as in DOS.
+ * An accepted Steam invite (overlay, or "Join game" in the friends list) takes the player from the network
+ * page straight into that host's waiting room.
  *
  * Our own code; the DOS flow (dRally menu___1e888h, ___1d00ch, ___1c374h, ___198a0h, ___1b140h, ___1c6bch)
  * was only the reference for what the game expects. See docs/netcode.md.
@@ -18,6 +24,9 @@
 #include <string.h>
 
 #define CASE_DONE 0x43a9b3                    /* main menu: after a case */
+#define SC_F2 0x3c
+
+static BOOL connected(void) { return IS_MULTIPLAYER && CONNECTION_TYPE == 2; }
 
 /* ---------------------------------------------------------------- drawing helpers */
 
@@ -74,35 +83,66 @@ static void message_box(const char *l1, const char *l2)
     flush_keys();
 }
 
+/* ---------------------------------------------------------------- an invite while the menu runs */
+
+static BOOL g_on_page;                         /* runMenu(2) is running */
+static int g_inject;                           /* 1: Esc down due, 2: Esc up due */
+static BOOL g_injected;                        /* the Esc was ours: the network page handles the invite */
+
+/* SDL_PollEvent (sdl.c): an accepted invite while the network page waits in dr.exe's menu loop: an Esc of
+ * ours ends that loop, then lan_menu takes the player to the host's game */
+int lan_inject(void *sdl_event)
+{
+    SDL_Event *ev = sdl_event;
+    if (!g_inject && g_on_page && !g_injected && net_has_invite() && !net_in_session()) { g_inject = 1; g_injected = TRUE; }
+    if (!g_inject) return 0;
+    memset(ev, 0, sizeof *ev);
+    ev->key.type = g_inject == 1 ? SDL_KEYDOWN : SDL_KEYUP; ev->key.state = g_inject == 1;
+    ev->key.keysym.sym = 27; ev->key.keysym.scancode = SC_ESC;
+    if (g_inject == 1) ev->key.keysym.unicode = 27;
+    g_inject = g_inject == 1 ? 2 : 0;
+    return 1;
+}
+
 /* ---------------------------------------------------------------- page state */
 
 static void labels(void)
 {
-    BOOL connected = IS_MULTIPLAYER && CONNECTION_TYPE == 2;
-    BOOL ingame = connected && net_in_session();
+    BOOL conn = connected();
+    BOOL ingame = conn && net_in_session();
+    const char *why = steam_unavailable();
     strcpy(MENU_TEXT(2, 0), ingame ? "Continue Current Game" : "Initialize A New Game");
     strcpy(MENU_TEXT(2, 1), ingame ? "Abort Current Game" : "Join An Existing Game");
-    strcpy(MENU_TEXT(2, 2), connected ? "Leave LAN" : "LAN Game");
-    strcpy(MENU_TEXT(2, 3), "Steam Game (coming)");
+    strcpy(MENU_TEXT(2, 2), conn && net_mode() == NET_LAN ? "Leave LAN" : "LAN Game");
+    if (conn && net_mode() == NET_STEAM) strcpy(MENU_TEXT(2, 3), "Leave Steam");
+    else if (why) snprintf(MENU_TEXT(2, 3), 50, "Steam Game (%s)", why);
+    else strcpy(MENU_TEXT(2, 3), "Steam Game");
     for (int i = 4; i < 7; i++) MENU_TEXT(2, i)[0] = 0;
     strcpy(MENU_TEXT(2, 7), "Previous Menu");
-    MENU_ACTIVE(2, 0) = MENU_ACTIVE(2, 1) = (uint8_t)connected;
-    MENU_ACTIVE(2, 2) = (uint8_t)!ingame;
-    for (int i = 3; i < 7; i++) MENU_ACTIVE(2, i) = 0;
+    MENU_ACTIVE(2, 0) = MENU_ACTIVE(2, 1) = (uint8_t)conn;
+    MENU_ACTIVE(2, 2) = (uint8_t)(!ingame && (!conn || net_mode() == NET_LAN));
+    MENU_ACTIVE(2, 3) = (uint8_t)(!ingame && (conn ? net_mode() == NET_STEAM : !why));
+    for (int i = 4; i < 7; i++) MENU_ACTIVE(2, i) = 0;
     MENU_ACTIVE(2, 7) = 1;
     int r = MENU_ROW(2);
-    if (r < 0 || r > 7 || !MENU_ACTIVE(2, r)) MENU_ROW(2) = connected ? 0 : 2;
+    if (r < 0 || r > 7 || !MENU_ACTIVE(2, r)) MENU_ROW(2) = conn ? 0 : 2;
 }
 
-static void lan_connect(void)
+static BOOL lan_connect(int mode)
 {
     drawMenu(2, 0);
+    if (!net_open(mode)) {
+        const char *why = mode == NET_STEAM ? steam_unavailable() : NULL;
+        char line[64]; snprintf(line, sizeof line, "%s", why ? why : "No free network port!");
+        message_box(mode == NET_STEAM ? "Steam is not available:" : line, mode == NET_STEAM ? line : "Press any key to continue.");
+        return FALSE;
+    }
     int colour = RACERS[DRIVER_ID].color;
-    if (!nameDialog(0)) return;
+    if (!nameDialog(0)) return FALSE;
     initDrivers();
     RACERS[DRIVER_ID].color = colour;
     afterNameSetup();
-    if (!net_init()) { message_box("No free network port!", "Press any key to continue."); return; }
+    if (!net_init()) { message_box("No free network port!", "Press any key to continue."); return FALSE; }
     net_set_name(RACERS[DRIVER_ID].name);
     net_lobby(TRUE);
     IS_MULTIPLAYER = 1; CONNECTION_TYPE = 2; NET_CHANNEL = 0;
@@ -111,8 +151,15 @@ static void lan_connect(void)
     drawText(FONT_BIG, PROPS_BIG, "Connection established!", AT(86, 208));
     presentScreen();
     chat_push("", 0);
-    chat_push("-- Connecting to Death Rally multiplayer (LAN).", 0);
     char buf[128] = "";
+    if (mode == NET_STEAM) {
+        chat_push("-- Connecting to Death Rally multiplayer (Steam).", 0);
+        snprintf(buf, sizeof buf, "-- Signed in to Steam as %s.", steam_persona());
+        chat_push(buf, 0);
+        chat_push("-- Host: Initialize A New Game (public; F2 invites friends).", 0);
+        chat_push("-- Join: Join An Existing Game (the Steam lobby browser).", 0);
+        steam_status("In the Death Rally Online lobby");
+    } else chat_push("-- Connecting to Death Rally multiplayer (LAN).", 0);
     sendMessage(buf, 0, 7);                     /* who is there? (answered with type 8) */
     for (int i = 0; i < 30; i++) {
         menuIdle();
@@ -121,20 +168,23 @@ static void lan_connect(void)
     }
     snprintf(buf, sizeof buf, "-- %s has joined to Death Rally.", RACERS[DRIVER_ID].name);
     say(buf, 6);
-    dr_log("lan: connected to the LAN lobby as '%s'", RACERS[DRIVER_ID].name);
+    dr_log("lan: connected to the %s lobby as '%s'", mode == NET_STEAM ? "Steam" : "LAN", RACERS[DRIVER_ID].name);
     MENU_ROW(2) = 0;
     flush_keys();
+    return TRUE;
 }
 
 static void lan_leave(void)
 {
     char buf[100];
+    BOOL steam = net_mode() == NET_STEAM;
     snprintf(buf, sizeof buf, "-- %s has left from Death Rally.", RACERS[DRIVER_ID].name);
     say(buf, 6);
     net_close_all();
+    if (steam) steam_status(NULL);
     IS_MULTIPLAYER = 0; CONNECTION_TYPE = 0;
-    MENU_ROW(2) = 2;
-    dr_log("lan: left the LAN lobby");
+    MENU_ROW(2) = steam ? 3 : 2;
+    dr_log("lan: left the %s lobby", steam ? "Steam" : "LAN");
 }
 
 /* ---------------------------------------------------------------- the netgame start */
@@ -208,6 +258,7 @@ static BOOL host_wait(NetSettings *s)
 {
     pick_tracks(s);
     if (!net_host_open(s)) return FALSE;
+    BOOL steam = net_mode() == NET_STEAM;
     char line[150];
     snprintf(line, sizeof line, "-- %s has initialized a new netgame.", RACERS[DRIVER_ID].name);
     say(line, 6);
@@ -222,7 +273,7 @@ static BOOL host_wait(NetSettings *s)
             redraw(FALSE);
             const int x = 100, y = 104;
             drawBox(x, y, 440, 256, 1);
-            snprintf(line, sizeof line, "%s's game", RACERS[DRIVER_ID].name); text(TRUE, x + 20, y + 16, line);
+            snprintf(line, sizeof line, "%s's game%s", RACERS[DRIVER_ID].name, steam ? " (public Steam game)" : ""); text(TRUE, x + 20, y + 16, line);
             snprintf(line, sizeof line, "%d race(s), money $%d, weapons %s", s->races, s->money, s->weapons ? "on" : "off");
             text(FALSE, x + 20, y + 36, line);
             text(FALSE, x + 20, y + 52, "Players:");
@@ -232,12 +283,14 @@ static BOOL host_wait(NetSettings *s)
             }
             text(TRUE, x + 20, y + 160, "Press ENTER when all players have arrived");
             text(TRUE, x + 20, y + 176, "or press ESC to close your game.");
-            text(FALSE, x + 20, y + 200, n < 2 ? "Waiting for players on the LAN..." : "Ready to start.");
+            if (steam) text(TRUE, x + 20, y + 192, "Press F2 to invite Steam friends.");
+            text(FALSE, x + 20, y + 216, n >= 2 ? "Ready to start." : steam ? "Waiting for players (lobby browser, invites)..." : "Waiting for players on the LAN...");
             presentScreen();
             dr_log("lan: waiting room: %d player(s)", n);
         }
         int k = getScanCode();
         if (k == SC_ESC) break;
+        if (k == SC_F2 && steam) { if (!steam_invite_overlay()) dr_log("lan: no lobby yet for the invite dialog"); }
         if ((k == SC_ENTER || k == SC_KP_ENTER) && n >= 2) { started = TRUE; break; }
         if (n == NET_MAXP) { started = TRUE; break; }
     }
@@ -279,40 +332,44 @@ static void host_game(void)
 
 /* ---------------------------------------------------------------- join */
 
-static int compatible(const NetGame *g) { return !strcmp(g->version, DR_VERSION); }
+static int compatible(const NetGame *g) { return g->invite || !strcmp(g->version, DR_VERSION); }
+static const char *host_of(const NetGame *g) { return g->host[0] ? g->host : g->persona[0] ? g->persona : "?"; }
 
 /* after asking: the roster until the host starts; TRUE: the game started */
 static BOOL join_wait(const NetGame *g)
 {
-    net_join(g->host_id);
+    net_join(g);
     char line[150]; NetMember m[NET_MAXP]; int last = -1;
     flush_keys();
     DWORD t0 = GetTickCount();
+    DWORD ask = g->addr.kind == NET_STEAM ? 15000 : 8000;   /* a Steam relay connection takes a few seconds */
     for (;;) {
         menuIdle();
         int st = net_join_state();
         if (st == NJ_STARTED) break;
-        if (st == NJ_CLOSED || (st == NJ_ASKING && GetTickCount() - t0 > 8000)) {
+        if (st == NJ_CLOSED || (st == NJ_ASKING && GetTickCount() - t0 > ask)) {
             net_join_leave();
-            message_box("The game was closed or is full.", "Press any key to continue.");
+            message_box(st == NJ_ASKING ? "No answer from the host." : "The game was closed or is full.", "Press any key to continue.");
             return FALSE;
         }
         int n = net_members(m);
-        int sig = st * 16 + n;
+        const NetSettings *s = net_join_settings();
+        int sig = st * 16 + n + s->races * 256;
         if (sig != last) {
             last = sig;
             redraw(FALSE);
             const int x = 100, y = 104;
             drawBox(x, y, 440, 256, 1);
-            snprintf(line, sizeof line, "%s's game", g->host); text(TRUE, x + 20, y + 16, line);
-            snprintf(line, sizeof line, "%d race(s), money $%d, weapons %s", g->races, g->money, g->weapons ? "on" : "off");
+            snprintf(line, sizeof line, "%s's game%s", n ? m[0].name : host_of(g), g->addr.kind == NET_STEAM ? " (Steam)" : ""); text(TRUE, x + 20, y + 16, line);
+            if (s->races) snprintf(line, sizeof line, "%d race(s), money $%d, weapons %s", s->races, s->money, s->weapons ? "on" : "off");
+            else snprintf(line, sizeof line, "connecting...");
             text(FALSE, x + 20, y + 36, line);
             text(FALSE, x + 20, y + 52, "Players:");
             for (int i = 0; i < NET_MAXP; i++) {
                 snprintf(line, sizeof line, "%d. %s", i + 1, i < n ? m[i].name : "");
                 text(i < n, x + 40, y + 72 + i * 18, line);
             }
-            snprintf(line, sizeof line, st == NJ_IN ? "Waiting for %s to start the game." : "Asking %s to join...", g->host);
+            snprintf(line, sizeof line, st == NJ_IN ? "Waiting for %s to start the game." : "Asking %s to join...", n ? m[0].name : host_of(g));
             text(TRUE, x + 20, y + 160, line);
             text(TRUE, x + 20, y + 176, "Press ESC to leave.");
             presentScreen();
@@ -324,46 +381,87 @@ static BOOL join_wait(const NetGame *g)
     return TRUE;
 }
 
-static void join_game(void)
+static void game_line(char *line, size_t cap, const NetGame *g, int i, BOOL sel, BOOL steam)
 {
+    if (!steam) {
+        snprintf(line, cap, "%s%d. %s's game  %d/4 players, %d race%s, $%d, weapons %s", sel ? "> " : "  ", i + 1, g->host,
+                 g->players, g->races, g->races == 1 ? "" : "s", g->money, g->weapons ? "on" : "off");
+        return;
+    }
+    char where[24] = "";
+    if (g->cc[0] && g->ping >= 0) snprintf(where, sizeof where, "%s %d ms", g->cc, g->ping);
+    else if (g->ping >= 0) snprintf(where, sizeof where, "%d ms", g->ping);
+    else if (g->cc[0]) snprintf(where, sizeof where, "%s", g->cc);
+    if (g->invite && !g->races) snprintf(line, cap, "%s%d. %s's game  (invite)", sel ? "> " : "  ", i + 1, host_of(g));
+    else if (g->racing) snprintf(line, cap, "%s%d. %s's game  racing, %d players  %s", sel ? "> " : "  ", i + 1, host_of(g), g->players, where);
+    else snprintf(line, cap, "%s%d. %s%s's game  %d/4  %d race%s  $%d  weapons %s  %s", sel ? "> " : "  ", i + 1, g->invite ? "(invite) " : "",
+                  host_of(g), g->players, g->races, g->races == 1 ? "" : "s", g->money, g->weapons ? "on" : "off", where);
+}
+
+/* LAN: the games found by broadcast. Steam: the lobby browser (public games of this mod version, an accepted
+ * invite on top); auto: join the invite at once */
+static void join_game(BOOL auto_invite)
+{
+    BOOL steam = net_mode() == NET_STEAM;
+    NetGame inv;
+    if (auto_invite && steam && net_take_invite(&inv)) {
+        dr_log("lan: joining %s's game (Steam invite)", host_of(&inv));
+        if (join_wait(&inv)) return;
+    }
     net_search(TRUE);
-    int sel = 0;
-    char line[150], sig[600], last[600] = "x";
+    int sel = 0, top = 0;
+    const int rows = steam ? 7 : 4;
+    char line[150], sig[1200], last[1200] = "x";
     flush_keys();
     for (;;) {
         menuIdle();
-        NetGame all[16], g[4]; int na = net_games(all, 16), n = 0;
-        for (int i = 0; i < na && n < 4; i++) if (all[i].open && compatible(&all[i])) g[n++] = all[i];
+        if (steam && net_has_invite() && net_take_invite(&inv)) {      /* accepted an invite meanwhile */
+            dr_log("lan: joining %s's game (Steam invite)", host_of(&inv));
+            if (join_wait(&inv)) { net_search(FALSE); return; }
+            strcpy(last, "x");
+        }
+        NetGame all[16], g[16]; int na = net_games(all, 16), n = 0;
+        for (int i = 0; i < na; i++) if ((all[i].open || all[i].racing || all[i].invite) && compatible(&all[i])) g[n++] = all[i];
         if (sel >= n) sel = n ? n - 1 : 0;
+        if (sel < top) top = sel;
+        if (sel >= top + rows) top = sel - rows + 1;
         int o = snprintf(sig, sizeof sig, "%d", sel);
-        for (int i = 0; i < n; i++) o += snprintf(sig + o, sizeof sig - o, "|%08x%d", g[i].host_id, g[i].players);
+        for (int i = 0; i < n; i++) o += snprintf(sig + o, sizeof sig - o, "|%08x%d%d%d%d", g[i].host_id, g[i].players, g[i].racing, g[i].ping / 10, g[i].races);
         if (strcmp(sig, last)) {
             strcpy(last, sig);
             redraw(FALSE);
-            const int x = 40, y = 96;
-            drawBox(x, y, 560, 264, 1);
-            text(TRUE, x + 20, y + 14, "Looking for LAN games, press ENTER to join...");
-            for (int i = 0; i < 4; i++) {
-                if (i < n) snprintf(line, sizeof line, "%s%d. %s's game  %d/4 players, %d race%s, $%d, weapons %s",
-                                    i == sel ? "> " : "  ", i + 1, g[i].host, g[i].players, g[i].races, g[i].races == 1 ? "" : "s",
-                                    g[i].money, g[i].weapons ? "on" : "off");
+            const int x = 30, y = 96;
+            drawBox(x, y, 580, 264, 1);
+            if (steam) snprintf(line, sizeof line, "Public Steam games (version %s), press ENTER to join...", DR_VERSION);
+            else snprintf(line, sizeof line, "Looking for LAN games, press ENTER to join...");
+            text(TRUE, x + 20, y + 14, line);
+            for (int r = 0; r < rows; r++) {
+                int i = top + r;
+                if (i < n) game_line(line, sizeof line, &g[i], i, i == sel, steam);
                 else snprintf(line, sizeof line, "  %d. -", i + 1);
-                text(i == sel && i < n, x + 20, y + 44 + i * 22, line);
+                text(i == sel && i < n && !g[i].racing, x + 20, y + 40 + r * (steam ? 20 : 22), line);
             }
-            text(FALSE, x + 20, y + 150, "Games are found automatically on your local network.");
-            text(FALSE, x + 20, y + 166, "Arrows choose, ENTER joins, ESC goes back.");
+            if (steam && !n) {
+                text(FALSE, x + 20, y + 186, "No games yet: host one with Initialize A New Game,");
+                text(FALSE, x + 20, y + 202, "or have a Steam friend invite you (Shift+Tab, Invite).");
+            } else if (steam) {
+                text(FALSE, x + 20, y + 186, "Games of everybody with this mod version, worldwide.");
+                text(FALSE, x + 20, y + 202, "Racing games cannot be joined; the list refreshes itself.");
+            } else text(FALSE, x + 20, y + 150, "Games are found automatically on your local network.");
+            text(FALSE, x + 20, steam ? y + 222 : y + 166, "Arrows choose, ENTER joins, ESC goes back.");
             presentScreen();
         }
         int k = getScanCode();
         if (k == SC_ESC) break;
         if (k == SC_UP && sel > 0) sel--;
         if (k == SC_DOWN && sel + 1 < n) sel++;
-        if ((k == SC_ENTER || k == SC_KP_ENTER) && n) {
-            dr_log("lan: joining %s's game (%08x)", g[sel].host, g[sel].host_id);
-            if (join_wait(&g[sel])) return;
+        if ((k == SC_ENTER || k == SC_KP_ENTER) && n && !g[sel].racing) {
+            dr_log("lan: joining %s's game (%08x)", host_of(&g[sel]), g[sel].host_id);
+            if (join_wait(&g[sel])) { net_search(FALSE); return; }
             strcpy(last, "x");
         }
     }
+    net_search(FALSE);
     flush_keys();
 }
 
@@ -400,22 +498,41 @@ static void lost_check(void)
     }
 }
 
+/* an accepted Steam invite on the network page (outside a netgame): connected to Steam, into that game */
+static void invite_check(void)
+{
+    if (!net_has_invite() || (connected() && net_in_session())) return;
+    NetGame g;
+    if (connected() && net_mode() != NET_STEAM) {                /* in the LAN lobby: not now */
+        net_take_invite(&g);
+        chat_push("-- Steam invite: leave LAN and choose Steam Game first.", 0);
+        return;
+    }
+    if (!connected() && !lan_connect(NET_STEAM)) { net_take_invite(&g); return; }
+    join_game(TRUE);
+}
+
 void __cdecl lan_menu(void)
 {
     dr_log("lan: Multiplayer Race -> network page");
     for (;;) {
         NETGAME_LEAVE = 0;
+        invite_check();
         labels();
         lost_check();
         redraw(FALSE);
         presentScreen();
+        g_on_page = TRUE; g_injected = FALSE;
         int r = runMenu(2);
+        g_on_page = FALSE;
         dr_log("lan: network page choice %d", r);
         if (NETGAME_LEAVE) continue;             /* the netgame ended or was aborted by someone */
+        if (g_injected) { g_injected = FALSE; flush_keys(); continue; }   /* our Esc: an invite (invite_check) */
         BOOL ingame = IS_MULTIPLAYER && net_in_session();
         if (r == 0) { if (ingame) { shopMain(); AFTER_SHOP = 1; } else host_game(); }
-        else if (r == 1) { if (ingame) abort_game(); else join_game(); }
-        else if (r == 2) { if (IS_MULTIPLAYER) lan_leave(); else lan_connect(); }
+        else if (r == 1) { if (ingame) abort_game(); else join_game(FALSE); }
+        else if (r == 2) { if (IS_MULTIPLAYER) lan_leave(); else lan_connect(NET_LAN); }
+        else if (r == 3) { if (IS_MULTIPLAYER) lan_leave(); else lan_connect(NET_STEAM); }
         else if (r == 7 || r == -1) {
             if (IS_MULTIPLAYER && !ingame) lan_leave();
             break;
@@ -463,6 +580,7 @@ void lan_hook(void)
         return;
     }
     if (!net_patch()) return;
+    steam_smoke_start();
     uint8_t one = 1;
     poke((uintptr_t)&MENU_ACTIVE(0, 1), &one, 1);       /* Multiplayer Race enabled ... */
     poke(0x42f4f1 + 6, &one, 1);                         /* ... and the three places that grey it again */
@@ -470,5 +588,5 @@ void lan_hook(void)
     poke(0x43a7ae + 6, &one, 1);
     uint32_t c = (uint32_t)(uintptr_t)case_multiplayer;
     poke(0x43abd4, &c, 4);                               /* main menu jump table, case 1 */
-    dr_log("lan: Multiplayer Race enabled (LAN)");
+    dr_log("lan: Multiplayer Race enabled (LAN and Steam)");
 }
