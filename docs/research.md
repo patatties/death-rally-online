@@ -106,6 +106,19 @@ Searches found no documented fix collections (PCGamingWiki was not reachable fro
   multiple of the frame and finishes with sharp-bilinear. Pixels where no xBR rule can fire exit after 5
   fetches (exact). Test: `mod\test\upscale-test.ps1` (race + menu, `dr.ps1 compare` draws one game frame in
   several modes, perf lines from timer queries; `perf_repeat=N` in test runs for a loaded-GPU benchmark).
+- 0.4.1: Peter's verdict on `hq` (2026-12-09): "swooshy", looks AI-upscaled; he wants the pixel art doubled
+  with the extra pixels filled as they should be, still crisp. New default `scaling=scale2x` (alias `epx`):
+  Scale2x/EPX (and Scale3x) as GLSL fragment shaders written from the public rule description (AdvanceMAME's
+  code is GPL and was not used), rendered into FBOs at exactly 2x/3x with nearest sampling and exact colour
+  compares, so every output pixel is a copy of a source colour. The last step to the 4:3 rectangle is nearest
+  at whole multiples (menus at 1440 lines: Scale3x = 1920x1440, verified: zero pixels outside the frame's
+  palette) or sharp-bilinear for the fractional rest. Races at 4:3 are never whole multiples on both axes
+  (320x200 at 4:3 needs x:y scales of 5:6), so they always end in sharp-bilinear. Tested at 3440x1440 and
+  4K: Scale3x and Scale2x-twice turn the race's dithered ground into worm-like blobs (the hq look again), so
+  races default to one Scale2x pass (`scale2x_max_race=2`), menus up to 4x. Cost: ~0.05-0.2 ms GPU (RTX 4070
+  laptop). Old settings.ini files hold the old default as an explicit line: a file without
+  `settings_version` whose scaling comment matches one of our old templates and whose value is still that
+  template's default (`hq`, or `sharp` from 0.2.x) moves to `scale2x` once; `settings_version=2` is added.
 
 ### 5b. A wider race view (more track visible, 16:9): assessment
 

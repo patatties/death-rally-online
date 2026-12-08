@@ -8,7 +8,19 @@
  *
  * We draw the frame again just before SDL_GL_SwapBuffers, over the game's own picture, into the real client
  * area of the window (whatever its size: borderless on a 4K or 21:9 monitor, a resized window):
- *   scaling=hq       (default) 4:3, pillarboxed/letterboxed, an edge-directed pixel-art upscaler: xBR level 2
+ *   scaling=scale2x  (default; also "epx") 4:3, pillarboxed/letterboxed. The pixel art doubled the way it should
+ *                    look: Scale2x/EPX, an exact rule-based doubler (every new pixel is a copy of the source pixel
+ *                    or of one of its four neighbours: no new colours, no blur, no curves). Applied at the
+ *                    largest of 2x, 3x (Scale3x) or 4x (Scale2x twice) that fits the 4:3 rectangle (up to
+ *                    scale2x_max), into a framebuffer object; that is drawn
+ *                    to the screen by whole multiples with nearest sampling
+ *                    when it fits exactly (e.g. menus at 1440 lines: Scale3x, 1920x1440), else sharp-bilinear
+ *                    for only the remaining fractional step (one blended screen pixel on a block edge).
+ *                    Written from the public description of the rules (Andrea Mazzoleni's Scale2x/Scale3x,
+ *                    Eric Johnston's EPX); no code taken. Without FBOs or a window too small for 2x: sharp.
+ *                    Races at 4:3 (320x200 shown 4:3, non-square pixels) never fit whole multiples on both axes
+ *                    at common sizes, so their last step is always partly sharp-bilinear.
+ *   scaling=hq       4:3, pillarboxed/letterboxed, an edge-directed pixel-art upscaler: xBR level 2
  *                    (Hyllian's algorithm, after his MIT-licensed xBR-lv2 shader, see hq_src below). Staircases
  *                    and curves become smooth, anti-aliased lines; flat areas and straight edges stay crisp.
  *                    Evaluated per screen pixel, so it works at any (non-integer, non-square) scale in one pass.
@@ -20,15 +32,19 @@
  *   scaling_race=, scaling_menu=   the same values for the 320x200 frames (races, intro) or the 640x480 ones
  *                    (menus) only; scaling= sets both
  *   crt=on           light scanlines (only where a source line covers 3 or more screen lines)
+ *   scale2x_max=N    the largest scale2x step, 2, 3 or 4, for both frame sizes; scale2x_max_race= and
+ *                    scale2x_max_menu= for one (defaults: races 2, menus 4). Races stay at one Scale2x pass:
+ *                    Scale3x and Scale2x twice turn the dithered ground textures into worm-like blobs (tested);
+ *                    the menus are high-resolution artwork that hardly changes, and 3x fits 1440 lines exactly.
  *   hq_max_pixels=N  see below (lower it for a weak GPU at a high resolution)
  *   perf_log=on      log the GPU time of our pass and the time between presents (always on in test runs)
  * Both frame sizes are shown at 4:3: that is how a VGA monitor showed 320x200 (mode 13h, non-square pixels) and
  * 640x480, and how the 2009 port shows them. F12 in a race still switches to plain bilinear, as in the game.
  * The filters work on the RGBA frame after the game's palette conversion, so palette fades and flashes are
- * filtered like any other frame (xBR compares colours within each frame only; it keeps no history).
- * hq and sharp need GLSL fragment shaders (OpenGL 2.0). Without them (Microsoft's GDI renderer) hq, sharp,
- * integer and stretch fall back to nearest and crt is off; if only the hq shader fails to build, hq falls back
- * to sharp. hq is one pass straight into the window up to hq_max_pixels (default 3.7 million, 1440p/1600p);
+ * filtered like any other frame (xBR and Scale2x compare colours within each frame only; no history).
+ * scale2x, hq and sharp need GLSL fragment shaders (OpenGL 2.0). Without them (Microsoft's GDI renderer) all
+ * modes fall back to nearest and crt is off; if only the hq or scale2x shader fails to build, or there are no
+ * FBOs for scale2x, that mode falls back to sharp. hq is one pass straight into the window up to hq_max_pixels (default 3.7 million, 1440p/1600p);
  * above that (4K, 5K) xBR goes into a framebuffer object at a whole multiple of the frame and sharp-bilinear
  * scales the rest of the way, so its cost stays at the 1440p level (no FBOs: one pass at every size).
  *
@@ -42,12 +58,13 @@
 #include <stdlib.h>
 #include <string.h>
 
-enum { SC_SHARP, SC_INTEGER, SC_SMOOTH, SC_STRETCH, SC_HQ, SC_COUNT };
-static const char *const mode_names[SC_COUNT] = { "sharp", "integer", "smooth", "stretch", "hq" };
-static int g_mode_race = SC_HQ, g_mode_menu = SC_HQ;   /* 320x200 frames (races, intro) / 640x480 (menus) */
+enum { SC_SHARP, SC_INTEGER, SC_SMOOTH, SC_STRETCH, SC_HQ, SC_SCALE2X, SC_COUNT };
+static const char *const mode_names[SC_COUNT] = { "sharp", "integer", "smooth", "stretch", "hq", "scale2x" };
+static int g_mode_race = SC_SCALE2X, g_mode_menu = SC_SCALE2X;   /* 320x200 frames (races, intro) / 640x480 (menus) */
 static BOOL g_crt, g_perf;
 static int g_force = -1;                                /* test: this mode for one redraw (scale_redraw) */
 static long g_hq_max = 3700000;                        /* hq_max_pixels: above it xBR goes through an FBO */
+static int g_epx_max_race = 2, g_epx_max_menu = 4;      /* scale2x_max(_race/_menu): the largest scale2x step */
 static int g_perf_repeat = 1;                          /* test runs: perf_repeat=N draws our pass N times (GPU benchmark) */
 
 /* ---- what the game does with its textures */
@@ -106,12 +123,13 @@ void scale_frame(int w, int h)
     g_frame_slot = s; g_frame_w = w; g_frame_h = h;
 }
 
-/* a scaling= value; smooth-hq and xbr are other names for hq */
+/* a scaling= value; smooth-hq and xbr are other names for hq, epx for scale2x */
 static int parse_mode(const char *m, int def)
 {
     if (!m || !*m) return def;
     for (int i = 0; i < SC_COUNT; i++) if (!_stricmp(m, mode_names[i])) return i;
     if (!_stricmp(m, "smooth-hq") || !_stricmp(m, "xbr")) return SC_HQ;
+    if (!_stricmp(m, "epx")) return SC_SCALE2X;
     dr_log("scale: unknown scaling '%s', using %s", m, mode_names[def]);
     return def;
 }
@@ -123,7 +141,7 @@ static BOOL is_on(const char *v)
 
 void scale_hook(void)
 {
-    int all = parse_mode(setting("scaling", "hq"), SC_HQ);
+    int all = parse_mode(setting("scaling", "scale2x"), SC_SCALE2X);
     g_mode_race = parse_mode(setting("scaling_race", ""), all);
     g_mode_menu = parse_mode(setting("scaling_menu", ""), all);
     const char *c = setting("crt", "off");
@@ -131,8 +149,13 @@ void scale_hook(void)
     g_perf = g_test || is_on(setting("perf_log", "off"));
     long mx = atol(setting("hq_max_pixels", "3700000"));
     if (mx >= 64000) g_hq_max = mx;
+    int em = atoi(setting("scale2x_max", "0")), er = atoi(setting("scale2x_max_race", "0")), en = atoi(setting("scale2x_max_menu", "0"));
+    if (em >= 2 && em <= 4) g_epx_max_race = g_epx_max_menu = em;
+    if (er >= 2 && er <= 4) g_epx_max_race = er;
+    if (en >= 2 && en <= 4) g_epx_max_menu = en;
     if (g_test) { g_perf_repeat = atoi(setting("perf_repeat", "1")); if (g_perf_repeat < 1 || g_perf_repeat > 1000) g_perf_repeat = 1; }
-    dr_log("scale: scaling race=%s menu=%s crt=%s", mode_names[g_mode_race], mode_names[g_mode_menu], g_crt ? "on" : "off");
+    dr_log("scale: scaling race=%s menu=%s crt=%s scale2x_max race=%d menu=%d", mode_names[g_mode_race], mode_names[g_mode_menu],
+           g_crt ? "on" : "off", g_epx_max_race, g_epx_max_menu);
     HMODULE exe = GetModuleHandleA(NULL);
     real_bind = (bind_fn)iat_patch(exe, "OPENGL32.dll", "glBindTexture", (void *)my_bind);
     if (!real_bind) real_bind = glBindTexture;
@@ -172,8 +195,8 @@ static struct {
 } gl;
 
 static HGLRC g_ctx;            /* the context the programs below belong to (the game may recreate it) */
-typedef struct { GLuint id; GLint tex, tex_size, src_size, scale, aa, crt; } prog_t;
-static prog_t g_sharp, g_hq;
+typedef struct { GLuint id; GLint tex, tex_size, src_size, scale, aa, crt, crt_div, factor; } prog_t;
+static prog_t g_sharp, g_hq, g_epx;
 
 /* sharp-bilinear ("sharp-bilinear-simple" formula); also plain bilinear (scale 1) and nearest-like (integer) */
 static const char *const sharp_src =
@@ -183,6 +206,7 @@ static const char *const sharp_src =
     "uniform vec2 src_size;\n"   /* the frame in it (320x200, 640x480) */
     "uniform vec2 scale;\n"      /* screen pixels per frame pixel (1: plain bilinear) */
     "uniform float crt;\n"
+    "uniform float crt_div;\n"   /* texels per line of the game's frame (scale2x: its factor), for the scanlines */
     "void main() {\n"
     "    vec2 texel = gl_TexCoord[0].xy * tex_size;\n"
     "    vec2 base = floor(texel);\n"
@@ -192,8 +216,50 @@ static const char *const sharp_src =
     "    vec2 t = clamp(base + f, vec2(0.5), src_size - 0.5);\n"   /* never sample outside the frame */
     "    vec3 c = texture2D(tex, t / tex_size).rgb;\n"
     "    if (crt > 0.5) {\n"                  /* light scanlines: darker between the frame's lines */
-    "        float y = abs(fract(texel.y) - 0.5) * 2.0;\n"
+    "        float y = abs(fract(texel.y / crt_div) - 0.5) * 2.0;\n"
     "        c *= (1.0 - 0.42 * y * y) * 1.12;\n"
+    "    }\n"
+    "    gl_FragColor = vec4(c, 1.0);\n"
+    "}\n";
+
+/* scale2x: one exact enlargement step, drawn at exactly factor x the input (2: Scale2x/EPX, 3: Scale3x) into an
+ * FBO, nearest sampling. Every output pixel is a copy of E or of a neighbour; colours are compared exactly.
+ * Neighbourhood (texture orientation; the rules are symmetric, so a flipped texture gives the same picture):
+ *   A B C
+ *   D E F
+ *   G H I
+ * The output pixel's place in E's block is mirrored into the top left quarter (swapping the neighbours to match),
+ * so only the top left rules are needed:
+ *   Scale2x, top left:  D == B, D != H, B != F  ->  D
+ *   Scale3x, corner:    the same rule             ->  D
+ *            top edge:  (corner rule and E != C) or (B == F, B != D, F != H and E != A)  ->  B
+ *            left edge: (corner rule and E != G) or (D == H, D != B, H != F and E != A)  ->  D
+ *            centre:    E */
+static const char *const epx_src =
+    "#version 110\n"
+    "uniform sampler2D tex;\n"
+    "uniform vec2 tex_size;\n"
+    "uniform vec2 src_size;\n"
+    "uniform float factor;\n"    /* 2.0 or 3.0 */
+    "vec2 base;\n"
+    "vec3 T(float x, float y) { return texture2D(tex, clamp(base + vec2(x, y), vec2(0.5), src_size - 0.5) / tex_size).rgb; }\n"
+    "bool same(vec3 a, vec3 b) { return all(equal(a, b)); }\n"
+    "void main() {\n"
+    "    vec2 texel = gl_TexCoord[0].xy * tex_size;\n"
+    "    base = floor(texel) + 0.5;\n"
+    "    vec2 sub = floor(fract(texel) * factor);\n"        /* this pixel's place in the block: 0 .. factor-1 */
+    "    vec3 E = T(0.0, 0.0), B = T(0.0, -1.0), D = T(-1.0, 0.0), F = T(1.0, 0.0), H = T(0.0, 1.0);\n"
+    "    vec3 A = E, C = E, G = E, I = E, t;\n"
+    "    if (factor > 2.5) { A = T(-1.0, -1.0); C = T(1.0, -1.0); G = T(-1.0, 1.0); I = T(1.0, 1.0); }\n"
+    "    if (sub.x > factor - 1.5) { t = D; D = F; F = t; t = A; A = C; C = t; t = G; G = I; I = t; sub.x = 0.0; }\n"
+    "    if (sub.y > factor - 1.5) { t = B; B = H; H = t; t = A; A = G; G = t; t = C; C = I; I = t; sub.y = 0.0; }\n"
+    "    bool tl = same(D, B) && !same(D, H) && !same(B, F);\n"
+    "    vec3 c = E;\n"
+    "    if (sub.x < 0.5 && sub.y < 0.5) { if (tl) c = D; }\n"
+    "    else if (sub.y < 0.5) {\n"                          /* Scale3x top edge */
+    "        if ((tl && !same(E, C)) || (same(B, F) && !same(B, D) && !same(F, H) && !same(E, A))) c = B;\n"
+    "    } else if (sub.x < 0.5) {\n"                        /* Scale3x left edge */
+    "        if ((tl && !same(E, G)) || (same(D, H) && !same(D, B) && !same(H, F) && !same(E, A))) c = D;\n"
     "    }\n"
     "    gl_FragColor = vec4(c, 1.0);\n"
     "}\n";
@@ -321,6 +387,8 @@ static BOOL build(prog_t *pr, const char *name, const char *src)
     pr->scale = gl.GetUniformLocation(p, "scale");
     pr->aa = gl.GetUniformLocation(p, "aa");
     pr->crt = gl.GetUniformLocation(p, "crt");
+    pr->crt_div = gl.GetUniformLocation(p, "crt_div");
+    pr->factor = gl.GetUniformLocation(p, "factor");
     pr->id = p;
     dr_log("scale: %s shader ready", name);
     return TRUE;
@@ -392,48 +460,53 @@ static void perf_end(void)
     if (g_perf && pf.ok && g_force < 0) gl.EndQuery(0x88BF);
 }
 
-/* ---- hq above a pixel budget: xBR costs about 20 times sharp per screen pixel. When the frame's rectangle has
+/* ---- framebuffer objects (GL 3.0 / ARB or EXT_framebuffer_object): FB_HQ for hq above its pixel budget,
+ * FB_EPX1 / FB_EPX2 for the scale2x steps (2x or 3x; 4x is 2x into FB_EPX1, then 2x of that into FB_EPX2).
+ *
+ * hq above a pixel budget: xBR costs about 20 times sharp per screen pixel. When the frame's rectangle has
  * more than hq_max_pixels (default 3.7 million: 1920x1440 and 2133x1600 are drawn directly), xBR is drawn
  * into an FBO at the largest whole multiple of the frame within that budget (4K: 2240x1400 for a race,
  * 1920x1440 for a menu) and sharp-bilinear scales that the rest of the way. So 4K and 5K cost about what 1440p
- * costs. Without FBOs (GL 3.0 / ARB or EXT_framebuffer_object) hq is drawn directly at any size. */
-static struct { BOOL ok; GLuint fb, tex; int w, h; } g_fbo;
+ * costs. Without FBOs hq is drawn directly at any size. */
+enum { FB_HQ, FB_EPX1, FB_EPX2, FB_COUNT };
+static BOOL g_fbo_ok;
+static struct { GLuint fb, tex; int w, h; } g_fbo[FB_COUNT];
 
 static void fbo_init(void)
 {
-    memset(&g_fbo, 0, sizeof g_fbo);
+    memset(g_fbo, 0, sizeof g_fbo);
 #define F(n) ((*(void **)&gl.n = glproc("gl" #n)) || (*(void **)&gl.n = glproc("gl" #n "EXT")))
-    g_fbo.ok = F(GenFramebuffers) && F(BindFramebuffer) && F(FramebufferTexture2D) && F(CheckFramebufferStatus);
+    g_fbo_ok = F(GenFramebuffers) && F(BindFramebuffer) && F(FramebufferTexture2D) && F(CheckFramebufferStatus);
 #undef F
-    if (!g_fbo.ok) dr_log("scale: no framebuffer objects: hq is drawn directly at every size");
+    if (!g_fbo_ok) dr_log("scale: no framebuffer objects: hq is drawn directly at every size, scale2x becomes sharp");
 }
 
-/* the FBO at w x h (made or resized when needed); FALSE when it cannot be made */
-static BOOL fbo_size(int w, int h)
+/* FBO i at w x h (made or resized when needed); FALSE when it cannot be made */
+static BOOL fbo_size(int i, int w, int h)
 {
-    if (!g_fbo.ok) return FALSE;
-    if (g_fbo.w == w && g_fbo.h == h) return TRUE;
-    if (!g_fbo.tex) glGenTextures(1, &g_fbo.tex);
-    if (!g_fbo.fb) gl.GenFramebuffers(1, &g_fbo.fb);
+    if (!g_fbo_ok) return FALSE;
+    if (g_fbo[i].w == w && g_fbo[i].h == h) return TRUE;
+    if (!g_fbo[i].tex) glGenTextures(1, &g_fbo[i].tex);
+    if (!g_fbo[i].fb) gl.GenFramebuffers(1, &g_fbo[i].fb);
     GLint prev_fb = 0;
     glGetIntegerv(0x8CA6 /* GL_FRAMEBUFFER_BINDING */, &prev_fb);
-    glBindTexture(GL_TEXTURE_2D, g_fbo.tex);
+    glBindTexture(GL_TEXTURE_2D, g_fbo[i].tex);
     glTexImage2D(GL_TEXTURE_2D, 0, 0x8058 /* GL_RGBA8 */, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, 0x812F /* GL_CLAMP_TO_EDGE */);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, 0x812F);
-    gl.BindFramebuffer(0x8D40 /* GL_FRAMEBUFFER */, g_fbo.fb);
-    gl.FramebufferTexture2D(0x8D40, 0x8CE0 /* GL_COLOR_ATTACHMENT0 */, GL_TEXTURE_2D, g_fbo.tex, 0);
+    gl.BindFramebuffer(0x8D40 /* GL_FRAMEBUFFER */, g_fbo[i].fb);
+    gl.FramebufferTexture2D(0x8D40, 0x8CE0 /* GL_COLOR_ATTACHMENT0 */, GL_TEXTURE_2D, g_fbo[i].tex, 0);
     GLenum st = gl.CheckFramebufferStatus(0x8D40);
     gl.BindFramebuffer(0x8D40, (GLuint)prev_fb);
     if (st != 0x8CD5 /* GL_FRAMEBUFFER_COMPLETE */) {
-        dr_log("scale: framebuffer %dx%d not complete (0x%x): hq is drawn directly", w, h, st);
-        g_fbo.ok = FALSE;
+        dr_log("scale: framebuffer %dx%d not complete (0x%x): no FBO steps (hq direct, scale2x as sharp)", w, h, st);
+        g_fbo_ok = FALSE;
         return FALSE;
     }
-    g_fbo.w = w; g_fbo.h = h;
-    dr_log("scale: hq framebuffer %dx%d", w, h);
+    g_fbo[i].w = w; g_fbo[i].h = h;
+    dr_log("scale: framebuffer %d at %dx%d", i, w, h);
     return TRUE;
 }
 
@@ -443,11 +516,25 @@ static int hq_factor(int fw, int fh, int w, int h)
     if (!g_sharp.id || (double)w * h <= (double)g_hq_max) return 0;
     int k = w / fw < h / fh ? w / fw : h / fh;          /* never larger than the window: scale >= 1 after */
     while (k > 2 && (double)fw * k * fh * k > (double)g_hq_max) k--;
-    if (k < 2 || !fbo_size(fw * k, fh * k)) return 0;
+    if (k < 2 || !fbo_size(FB_HQ, fw * k, fh * k)) return 0;
     return k;
 }
 
-static void use_prog(const prog_t *pr, float tw, float th, float fw, float fh, float sx, float sy, BOOL crt)
+/* scale2x: the largest of 4, 3 and 2 whose enlargement of the frame fits the w x h rectangle (so the last step
+ * to the screen only enlarges); 0 when none fits or the FBOs or shaders are missing (then: sharp) */
+static int epx_factor(int fw, int fh, int w, int h)
+{
+    if (!g_epx.id || !g_sharp.id) return 0;
+    for (int k = fw <= 320 ? g_epx_max_race : g_epx_max_menu; k >= 2; k--) {
+        if (fw * k > w || fh * k > h) continue;
+        if (k == 4 ? fbo_size(FB_EPX1, fw * 2, fh * 2) && fbo_size(FB_EPX2, fw * 4, fh * 4) : fbo_size(FB_EPX1, fw * k, fh * k))
+            return k;
+        return 0;
+    }
+    return 0;
+}
+
+static void use_prog(const prog_t *pr, float tw, float th, float fw, float fh, float sx, float sy, BOOL crt, float crt_div)
 {
     gl.UseProgram(pr->id);
     gl.Uniform1i(pr->tex, 0);
@@ -456,7 +543,9 @@ static void use_prog(const prog_t *pr, float tw, float th, float fw, float fh, f
     if (pr->scale >= 0) gl.Uniform2f(pr->scale, sx, sy);
     /* xBR's edge lines blend over about one screen pixel: half a screen pixel either side, in source pixels */
     if (pr->aa >= 0) gl.Uniform1f(pr->aa, 0.5f * (1.0f / sx + 1.0f / sy));
-    gl.Uniform1f(pr->crt, crt ? 1.0f : 0.0f);
+    if (pr->factor >= 0) gl.Uniform1f(pr->factor, sx);
+    if (pr->crt >= 0) gl.Uniform1f(pr->crt, crt ? 1.0f : 0.0f);
+    if (pr->crt_div >= 0) gl.Uniform1f(pr->crt_div, crt_div);
 }
 
 /* x, y: bottom left; (u0, v0) is the frame's top left */
@@ -470,9 +559,27 @@ static void quad(float x, float y, float w, float h, float u0, float v0, float u
     glEnd();
 }
 
+/* draw into FBO i (its whole area); the caller binds the input texture and program first */
+static void fbo_draw(int i, float u0, float v0, float u1, float v1)
+{
+    int FW = g_fbo[i].w, FH = g_fbo[i].h;
+    gl.BindFramebuffer(0x8D40 /* GL_FRAMEBUFFER */, g_fbo[i].fb);
+    glViewport(0, 0, FW, FH);
+    glMatrixMode(GL_PROJECTION); glLoadIdentity(); glOrtho(0, FW, 0, FH, -1, 1); glMatrixMode(GL_MODELVIEW);
+    quad(0, 0, (float)FW, (float)FH, u0, v0, u1, v1);
+}
+
+/* bind FBO i's picture as the texture, with this filter */
+static void fbo_bind_tex(int i, GLint filt)
+{
+    glBindTexture(GL_TEXTURE_2D, g_fbo[i].tex);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, filt);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, filt);
+}
+
 static void shader_init(void)
 {
-    memset(&g_sharp, 0, sizeof g_sharp); memset(&g_hq, 0, sizeof g_hq);
+    memset(&g_sharp, 0, sizeof g_sharp); memset(&g_hq, 0, sizeof g_hq); memset(&g_epx, 0, sizeof g_epx);
     dr_log("scale: OpenGL %s, %s, %s", (const char *)glGetString(GL_VERSION), (const char *)glGetString(GL_RENDERER),
            (const char *)glGetString(GL_VENDOR));
 #define P(n) if (!(*(void **)&gl.n = glproc("gl" #n))) { dr_log("scale: no gl" #n ": no shaders, nearest/bilinear only"); return; }
@@ -482,6 +589,7 @@ static void shader_init(void)
 #undef P
     build(&g_sharp, "sharp-bilinear", sharp_src);
     build(&g_hq, "hq (xBR-lv2)", hq_src);
+    build(&g_epx, "scale2x (Scale2x/Scale3x)", epx_src);
     fbo_init();
     perf_init();
 }
@@ -660,15 +768,21 @@ void scale_present(int *cw, int *ch)
     mode = place(mode, W, H, fw, fh, &x, &y, &w, &hh);
     g_dest.x = x; g_dest.y = y; g_dest.w = w; g_dest.h = hh; g_dest.fw = fw; g_dest.fh = fh; g_dest.valid = TRUE;
     int k = mode == SC_HQ ? hq_factor(fw, fh, w, hh) : 0;   /* >0: xBR into the FBO at k x the frame, then sharp */
+    int e = mode == SC_SCALE2X ? epx_factor(fw, fh, w, hh) : 0;   /* scale2x: 2, 3 or 4 x the frame, then the screen */
+    if (mode == SC_SCALE2X && !e) mode = SC_SHARP;                            /* too small for 2x, or no FBOs */
+    /* scale2x's last step: whole multiples (nearest, only the frame's own colours) or sharp-bilinear */
+    BOOL e_int = e && w % (fw * e) == 0 && hh % (fh * e) == 0;
     const prog_t *pr = mode == SC_HQ ? &g_hq : g_sharp.id ? &g_sharp : NULL;
 
     static int last_mode = -1, last_fw, lw, lh, lk;
-    if (mode != last_mode || fw != last_fw || w != lw || hh != lh || k != lk) {
-        char via[48] = "";
+    if (mode != last_mode || fw != last_fw || w != lw || hh != lh || k + 8 * e != lk) {
+        char via[80] = "";
         if (k) snprintf(via, sizeof via, ", xBR at %dx%d then sharp", fw * k, fh * k);
+        if (e) snprintf(via, sizeof via, ", %s to %dx%d then %s", e == 3 ? "Scale3x" : e == 4 ? "Scale2x twice" : "Scale2x",
+                        fw * e, fh * e, e_int ? "whole multiples" : "sharp");
         dr_log("scale: %dx%d frame -> %dx%d at %d,%d in %dx%d (%s%s%s%s)", fw, fh, w, hh, x, y, W, H, mode_names[mode],
                via, pr ? "" : ", no shader", g_crt && pr ? ", crt" : "");
-        last_mode = mode; last_fw = fw; lw = w; lh = hh; lk = k;
+        last_mode = mode; last_fw = fw; lw = w; lh = hh; lk = k + 8 * e;
     }
 
     glPushAttrib(GL_ALL_ATTRIB_BITS);
@@ -684,8 +798,8 @@ void scale_present(int *cw, int *ch)
     glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_REPLACE);
     glColor4f(1, 1, 1, 1);
     real_bind(GL_TEXTURE_2D, g_tex[g_frame_slot].id);
-    /* hq fetches texel centres (nearest is exact); sharp blends between texels itself (linear) */
-    GLint filt = mode == SC_HQ ? GL_NEAREST : pr || mode == SC_SMOOTH ? GL_LINEAR : GL_NEAREST;
+    /* hq and scale2x fetch texel centres (nearest is exact); sharp blends between texels itself (linear) */
+    GLint filt = mode == SC_HQ || e ? GL_NEAREST : pr || mode == SC_SMOOTH ? GL_LINEAR : GL_NEAREST;
     real_texparam(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, filt);
     real_texparam(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, filt);
     float u1 = (float)fw / tw, v1 = (float)fh / th;
@@ -696,29 +810,44 @@ void scale_present(int *cw, int *ch)
     float sx = (float)w / fw, sy = (float)hh / fh;
     BOOL crt = g_crt && sy >= 3.0f;
     const float ou0 = u0, ov0 = v0, ou1 = u1, ov1 = v1;
+    GLint prev_fb = 0;
+    if (k || e) glGetIntegerv(0x8CA6 /* GL_FRAMEBUFFER_BINDING */, &prev_fb);
     for (int rep = 0; rep < (g_force < 0 ? g_perf_repeat : 1); rep++) {   /* test runs: perf_repeat */
         u0 = ou0; v0 = ov0; u1 = ou1; v1 = ov1;
         real_bind(GL_TEXTURE_2D, g_tex[g_frame_slot].id);
+        int last = -1;                       /* the FBO whose picture goes to the screen */
         if (k) {
             /* pass 1: xBR at k x the frame into the FBO (its bottom row is the frame's bottom, as on the screen) */
-            int FW = fw * k, FH = fh * k;
-            GLint prev_fb = 0;
-            glGetIntegerv(0x8CA6 /* GL_FRAMEBUFFER_BINDING */, &prev_fb);
-            gl.BindFramebuffer(0x8D40 /* GL_FRAMEBUFFER */, g_fbo.fb);
-            glViewport(0, 0, FW, FH);
-            glMatrixMode(GL_PROJECTION); glLoadIdentity(); glOrtho(0, FW, 0, FH, -1, 1); glMatrixMode(GL_MODELVIEW);
-            use_prog(&g_hq, tw, th, fw, fh, (float)k, (float)k, crt);
-            quad(0, 0, (float)FW, (float)FH, u0, v0, u1, v1);
-            /* pass 2: that picture into the window with sharp-bilinear (scale >= 1: k never exceeds the window) */
+            use_prog(&g_hq, tw, th, fw, fh, (float)k, (float)k, crt, 1);
+            fbo_draw(FB_HQ, u0, v0, u1, v1);
+            last = FB_HQ;
+        } else if (e) {
+            /* Scale2x or Scale3x of the frame into FB_EPX1; for 4x Scale2x once more, into FB_EPX2 */
+            use_prog(&g_epx, tw, th, fw, fh, e == 3 ? 3.0f : 2.0f, 0, FALSE, 1);
+            fbo_draw(FB_EPX1, u0, v0, u1, v1);
+            last = FB_EPX1;
+            if (e == 4) {
+                fbo_bind_tex(FB_EPX1, GL_NEAREST);
+                use_prog(&g_epx, (float)g_fbo[FB_EPX1].w, (float)g_fbo[FB_EPX1].h, (float)g_fbo[FB_EPX1].w,
+                         (float)g_fbo[FB_EPX1].h, 2.0f, 0, FALSE, 1);
+                fbo_draw(FB_EPX2, 0, 1, 1, 0);
+                last = FB_EPX2;
+            }
+        } else if (pr) {
+            if (mode == SC_SMOOTH) use_prog(pr, tw, th, fw, fh, 1, 1, crt, 1);
+            else use_prog(pr, tw, th, fw, fh, sx, sy, crt, 1);
+        }
+        if (last >= 0) {
+            /* pass 2: that picture into the window with sharp-bilinear (scale >= 1: k, e never exceed the
+             * rectangle); at whole multiples sharp-bilinear samples texel centres only: nearest, exact colours */
+            int FW = g_fbo[last].w, FH = g_fbo[last].h;
             gl.BindFramebuffer(0x8D40, (GLuint)prev_fb);
             glViewport(0, 0, W, H);
             glMatrixMode(GL_PROJECTION); glLoadIdentity(); glOrtho(0, W, 0, H, -1, 1); glMatrixMode(GL_MODELVIEW);
-            glBindTexture(GL_TEXTURE_2D, g_fbo.tex);
-            use_prog(&g_sharp, (float)FW, (float)FH, (float)FW, (float)FH, (float)w / FW, (float)hh / FH, FALSE);
+            fbo_bind_tex(last, e_int ? GL_NEAREST : GL_LINEAR);
+            use_prog(&g_sharp, (float)FW, (float)FH, (float)FW, (float)FH, (float)w / FW, (float)hh / FH,
+                     e ? crt : FALSE, e ? (float)e : 1.0f);
             u0 = 0; u1 = 1; v0 = 1; v1 = 0;
-        } else if (pr) {
-            if (mode == SC_SMOOTH) use_prog(pr, tw, th, fw, fh, 1, 1, crt);
-            else use_prog(pr, tw, th, fw, fh, sx, sy, crt);
         }
         glClearColor(0, 0, 0, 1);
         glClear(GL_COLOR_BUFFER_BIT);
