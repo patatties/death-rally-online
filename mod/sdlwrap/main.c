@@ -127,6 +127,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID res)
     profile_hook();
     overlay_hook();
     scale_hook();
+    lan_hook();
     if (g_test) test_init();
     return TRUE;
 }

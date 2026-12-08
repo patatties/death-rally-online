@@ -18,14 +18,16 @@ and, step by step, brings back multiplayer over LAN and Steam.
 
 To remove it: **uninstall.cmd**, or Steam's "Verify integrity of game files".
 
-## What it does (0.2)
+## What it does (0.3)
 
+- **LAN multiplayer, 2 to 4 players** (see below).
 - Settings and saved games in `%USERPROFILE%\Documents\My Games\Death Rally` (per PC; the game folder stays
   clean). Existing saves in the game folder are still loaded.
 - Borderless full screen instead of a display mode switch (alt-tab works), sharp on high-DPI screens.
 - Any monitor (16:9, 21:9, 4K, high refresh): the picture is shown at its original 4:3 with black bars, sharp
   and without blur. The window (`-window` or Alt+Enter) can be resized freely.
 - Updates itself at game start from the latest release here (`update=off` in settings.ini to stop that).
+- Coming: Steam multiplayer (play over the internet, lobby browser) in the same menu.
 
 ### Settings
 
@@ -38,9 +40,29 @@ To remove it: **uninstall.cmd**, or Steam's "Verify integrity of game files".
 | `crt` | `off` (default), `on`: light scanlines |
 | `window_size` | `auto` (default: the largest multiple of 640x480 that fits) or e.g. `1280x960`: the window's inside at start |
 | `update` | `on` (default), `off` |
+| `multiplayer` | `on` (default), `off`: no Multiplayer Race menu |
+| `lan_port` | UDP port for LAN games, default `20480` (the next 7 are used for more copies on one PC) |
 
 F12 in a race still switches between the chosen scaling and plain bilinear, as in the original port.
-- Coming: LAN and Steam multiplayer through the game's own "Multiplayer Race" menu, with a lobby browser.
+
+## Playing over LAN
+
+Every player needs the mod, **the same version** (games with another version are not listed).
+
+1. Main menu: **Multiplayer Race**, then **LAN Game**. Enter your name (the arrows pick a face and the car's
+   colour) and press Enter: you are in the LAN lobby (F1 to chat).
+2. One player hosts: **Initialize A New Game**, choose the number of races, the starting money and weapons on or
+   off, then **Initialize Game**. The waiting room shows who has joined; press **Enter** to start (it starts by
+   itself at 4 players).
+3. The others: **Join An Existing Game**. Games on your network show up by themselves (no IP addresses);
+   pick one with the arrows and press Enter.
+4. The game plays as the DOS original did: shop, underground market, race, results, for every race. Esc during
+   a race leaves the netgame. If a player's game is gone, the others see "Multiplayer connection lost" and are
+   back in the LAN menu.
+
+The first time, Windows may ask to let Death Rally through the firewall: allow it on private networks.
+The game uses UDP port 20480 (up to 20487 for more copies on one PC); `lan_port=` in settings.ini changes
+that, `multiplayer=off` turns the menu off.
 
 ## Building
 
@@ -49,7 +71,8 @@ Windows, PowerShell, [llvm-mingw](https://github.com/mstorsjo/llvm-mingw) (in `m
 
     .\mod\build.ps1
 
-Tests run in the background (invisible desktop, no sound): `mod\test\dr.ps1`, `mod\test\update-test.ps1`.
+Tests run in the background (invisible desktop, no sound): `mod\test\dr.ps1`, `mod\test\update-test.ps1`,
+`mod\test\scale-test.ps1`, `mod\test\lan2.ps1` (2-4 copies play a LAN netgame on this PC). How multiplayer works: [docs/netcode.md](docs/netcode.md).
 See [docs/research.md](docs/research.md) for how the game works and the plan.
 
 Death Rally (c) 1996-2009 Remedy Entertainment Ltd. This project is not made or endorsed by Remedy.

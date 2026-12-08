@@ -41,7 +41,7 @@ $cflags = '-O2', '-Wall', '-Wextra', '-Wno-unused-parameter', '-Wno-missing-fiel
 # ---- 1. SDL.dll (our wrapper; Remedy's SDL.dll becomes SDL_remedy.dll)
 $sdl = Join-Path $build 'SDL.dll'
 $src = @(Get-ChildItem (Join-Path $mod 'sdlwrap\*.c') | ForEach-Object FullName) + (Join-Path $mod 'common\updcore.c')
-Invoke-CC 'SDL.dll' ($cflags + @('-shared', "-I$(Join-Path $mod 'common')", '-o', $sdl) + $src + @((Join-Path $mod 'sdlwrap\SDL.def'), '-lopengl32', '-lwinhttp', '-lbcrypt', '-lshell32'))
+Invoke-CC 'SDL.dll' ($cflags + @('-shared', "-I$(Join-Path $mod 'common')", '-o', $sdl) + $src + @((Join-Path $mod 'sdlwrap\SDL.def'), '-lopengl32', '-lwinhttp', '-lbcrypt', '-lshell32', '-lws2_32'))
 Write-Host "built SDL.dll $version"
 
 # ---- 2. the one-file launcher stub

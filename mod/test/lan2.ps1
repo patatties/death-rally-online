@@ -1,0 +1,142 @@
+# LAN multiplayer test: 2 (or up to 4) background instances on loopback play a scripted netgame end to end:
+# LAN lobby -> host sets up a game -> the others find it (discovery) and join -> shop -> race -> results, for
+# every race of the netgame, then back to the network page. Background only (invisible desktop, no sound).
+# The instances bind 127.0.0.1 only (DR_LAN_LOOPBACK=1: no firewall prompt) on their own port range, play fixed
+# tracks (DR_LAN_TRACKS) and finish each race by themselves (DR_LAN_TEST_FINISH, test mode only: every car is put
+# on the last checkpoint of its last lap a few seconds after GO, slot 0 first).
+# Desync check: every machine logs each finish ("net: finish <player> ...") and the standings ("net: sync racers"
+# before every race, "net: final racers" at the end); these must be the same on all machines.
+# -Drop: the last player's game is killed during the first race; the others must report the lost connection
+# (dr.exe's own "connection lost" in the race) and get back to the network page, without hanging.
+# Needs .\mod\build.ps1 first.
+#   .\mod\test\lan2.ps1 [-Players 2..4] [-Races 1..9] [-Drop] [-Shots folder] [-Keep]
+param([ValidateRange(2, 4)][int]$Players = 2, [ValidateRange(1, 9)][int]$Races = 2, [switch]$Drop, [string]$Shots, [switch]$Keep)
+$ErrorActionPreference = 'Stop'
+$repo = Split-Path -Parent (Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path))
+$dr = Join-Path $repo 'mod\test\dr.ps1'
+$names = 'host', 'two', 'three', 'four'
+$profiles = 1..$Players | ForEach-Object { Join-Path $repo "dist\test-lan$_" }
+$live = $Players                                                    # players still in the game (-Drop)
+$env:DR_LAN_LOOPBACK = '1'; $env:DR_LAN_PORT = '20700'; $env:DR_LAN_TRACKS = '0,1,2,3,4,5,6,7,8'; $env:DR_LAN_TEST_FINISH = $(if ($Drop) { '40' } else { '6' })
+
+function Log([int]$i) { $f = Join-Path $profiles[$i] 'dr-online.log'; if (Test-Path $f) { Get-Content $f } else { @() } }
+function Wait-Log([int]$i, [string]$re, [int]$count = 1, [int]$sec = 60) {
+    $t0 = Get-Date
+    while (((Get-Date) - $t0).TotalSeconds -lt $sec) {
+        if (@(Log $i | Select-String $re).Count -ge $count) { return }
+        if (Log $i | Select-String 'CRASH') { throw "$($names[$i]): crashed" }
+        Start-Sleep -Milliseconds 500
+    }
+    throw "$($names[$i]): no '$re' (x$count) within $sec s"
+}
+function Keys([int]$i, [string]$k) {
+    # the game takes a new key file only when the previous keys are done: wait for that, so none are lost
+    $f = Join-Path $repo "dist\test\dr-test-$($ids[$i]).keys"
+    for ($w = 0; $w -lt 100 -and (Test-Path $f); $w++) { Start-Sleep -Milliseconds 100 }
+    & $dr keys -Id $ids[$i] -Keys $k | Out-Null
+}
+function Shot([string]$tag) {
+    if (-not $Shots) { return }
+    New-Item -ItemType Directory -Force $Shots | Out-Null
+    for ($i = 0; $i -lt $live; $i++) { try { & $dr shot -Id $ids[$i] -Out (Join-Path $Shots "$tag-$($names[$i]).png") | Out-Null } catch {} }
+}
+function Step([string]$s) { "{0:HH:mm:ss} {1}" -f (Get-Date), $s }
+
+$ids = @()
+$ok = $true
+try {
+    foreach ($p in $profiles) {
+        New-Item -ItemType Directory -Force $p | Out-Null
+        Remove-Item (Join-Path $p 'dr-online.log') -ErrorAction SilentlyContinue
+        $line = & $dr start -ProfileDir $p
+        if ($line -notmatch 'pid (\d+)') { throw "start failed: $line" }
+        $ids += [int]$Matches[1]
+    }
+    Start-Sleep 3
+    for ($k = 0; $k -lt 5; $k++) { for ($i = 0; $i -lt $live; $i++) { Keys $i 'esc' }; Start-Sleep 3 }
+    Step 'main menu -> Multiplayer Race -> LAN Game -> driver licence'
+    for ($i = 0; $i -lt $live; $i++) { Keys $i 'up up up up enter' }; Start-Sleep 3
+    for ($i = 0; $i -lt $live; $i++) { Keys $i 'enter' }; Start-Sleep 3
+    for ($i = 0; $i -lt $live; $i++) { Keys $i ((($names[$i]).ToCharArray() -join ' ') + ' enter') }
+    for ($i = 0; $i -lt $live; $i++) { Wait-Log $i 'lan: connected to the LAN lobby' }
+    Step "host sets up $Races race(s)"
+    Keys 0 'enter'; Start-Sleep 2                                    # Initialize A New Game -> game settings
+    $n = ($Races - 3 + 9) % 9                                        # Races starts at 3 and cycles 1..9
+    if ($n) { Keys 0 ((1..$n | ForEach-Object { 'enter' }) -join ' ') }
+    Keys 0 'down down down enter'                                    # Initialize Game -> waiting room
+    Wait-Log 0 'net: hosting'
+    Step 'the others join'
+    for ($i = 1; $i -lt $live; $i++) { Keys $i 'down enter' }      # Join An Existing Game -> game list
+    Start-Sleep 3
+    Shot 'join-list'
+    for ($i = 1; $i -lt $live; $i++) { Keys $i 'enter' }
+    Wait-Log 0 "lan: waiting room: $Players player"
+    Shot 'waiting-room'
+    Keys 0 'enter'                                                   # start
+    for ($i = 0; $i -lt $live; $i++) { Wait-Log $i 'lan: netgame started' }
+    for ($r = 1; $r -le $Races; $r++) {
+        Step "race $r`: shop -> underground market -> race"
+        Start-Sleep 4
+        if ($r -eq 1) { Shot 'shop' }
+        # shop: Continue, underground market: Continue (and whatever screen is in between): Enter until the
+        # machine reaches the pre-race address exchange (the 10-byte barrier)
+        for ($k = 0; $k -lt 12; $k++) {
+            $todo = @(0..($live - 1) | Where-Object { @(Log $_ | Select-String 'barrier \d+ \(phase 1, 10 bytes\)').Count -lt $r })
+            if (-not $todo.Count) { break }
+            foreach ($i in $todo) { Keys $i 'enter' }
+            Start-Sleep 3
+        }
+        if ($Drop) {
+            for ($i = 0; $i -lt $live; $i++) { Wait-Log $i 'net: race cars' 1 30 }
+            $last = $live - 1
+            Step "race 1: killing $($names[$last])'s game"
+            Stop-Process -Id $ids[$last] -Force
+            $live = $last                                  # the others go on
+            for ($i = 0; $i -lt $live; $i++) { Wait-Log $i 'connection lost' 1 30 }
+            Start-Sleep 4
+            Shot 'drop-race'
+            for ($k = 0; $k -lt 6; $k++) {                           # "connection lost": Enter, the results: any key
+                $todo = @(0..($live - 1) | Where-Object { -not (Log $_ | Select-String 'netgame session ended') })
+                if (-not $todo.Count) { break }
+                foreach ($i in $todo) { Keys $i 'enter' }
+                Start-Sleep 4
+            }
+            for ($i = 0; $i -lt $live; $i++) { Wait-Log $i 'netgame session ended' 1 20 }
+            Start-Sleep 3
+            Shot 'drop-end'
+            break
+        }
+        for ($i = 0; $i -lt $live; $i++) { Wait-Log $i 'net: finish .*, ours\)' $r 90 }
+        Shot "race$r"
+        Step "race $r`: finished, results"
+        for ($i = 0; $i -lt $live; $i++) { Wait-Log $i 'net: finish ' ($live * $r) 60 }
+        Start-Sleep 8
+        for ($i = 0; $i -lt $live; $i++) { Keys $i 'enter' }                    # "race over": Enter
+        Start-Sleep 5
+        Shot "results$r"
+        for ($i = 0; $i -lt $live; $i++) { Keys $i 'enter' }                    # ranking: any key
+    }
+    Step 'netgame over: final standings'
+    if (-not $Drop) { for ($i = 0; $i -lt $live; $i++) { Wait-Log $i 'net: final racers' 1 30 } }
+    Start-Sleep 3
+    Shot 'end'
+} catch { $ok = $false; "FAIL: $_" } finally {
+    Step 'logs'
+    $ref = $null
+    for ($i = 0; $i -lt $live; $i++) {
+        $l = Log $i
+        $fin = @($l | Select-String 'net: finish (\S+) \(car' | ForEach-Object { $_.Matches[0].Groups[1].Value })
+        $syn = @($l | Select-String 'net: (sync|final) racers (.*)' | ForEach-Object { $_.Matches[0].Groups[2].Value })
+        $lost = @($l | Select-String 'connection lost|went silent|not every player').Count
+        $sig = "finish order $($fin -join ' ') | standings $($syn[-1])"
+        "{0,-6} {1}{2}" -f $names[$i], $sig, $(if ($lost) { " | $lost lost connection line(s)" } else { '' })
+        if ($null -eq $ref) { $ref = $sig } elseif ($sig -ne $ref) { $ok = $false; "  ^ DESYNC: differs from $($names[0])" }
+        if ([bool]$lost -ne [bool]$Drop) { $ok = $false; $(if ($Drop) { "  ^ the lost player was not reported" } else { "  ^ lost connection" }) }
+        if ($l | Select-String 'CRASH') { $ok = $false; "  ^ CRASH" }
+    }
+    if (-not $Keep) { & $dr stop | Out-Null }
+    'DR_LAN_LOOPBACK', 'DR_LAN_PORT', 'DR_LAN_TRACKS', 'DR_LAN_TEST_FINISH' | ForEach-Object { Remove-Item "env:$_" -ErrorAction SilentlyContinue }
+}
+if (-not $ok) { 'FAIL' }
+elseif ($Drop) { "PASS: the dropped player was reported on $live machine(s), all back on the network page" }
+else { "PASS: $Players players, $Races race(s), same finishes and standings on every machine" }
