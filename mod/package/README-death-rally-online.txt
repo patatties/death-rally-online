@@ -21,17 +21,21 @@ THE SETTINGS WINDOW (version 0.5)
  changed into settings.ini. Untick "Show at every start" to skip it; hold Shift while the game
  starts (or launch option -launcher) to get it back.
 
-WHAT IT DOES (version 0.4)
+WHAT IT DOES (version 0.5)
  - Multiplayer for 2 to 4 players over LAN or over the internet through Steam, with a lobby
    browser and Steam friend invites (see PLAYING OVER LAN / PLAYING OVER STEAM).
  - Settings and saved games go to %USERPROFILE%\Documents\My Games\Death Rally
    (per PC, not synced by OneDrive). Existing saves in the game folder are still loaded.
  - Borderless full screen instead of a display mode switch (alt-tab works); sharp on
    scaled (high-DPI) screens. settings.ini in that folder: display=borderless|fullscreen|window.
- - Any monitor (16:9, 21:9, 4K): the original 4:3 picture with black bars, smoothed by a
-   pixel-art upscaler (xBR by Hyllian, MIT licence). settings.ini: scaling=hq|sharp|integer|
-   smooth|stretch (scaling_race= / scaling_menu= for races or menus only), crt=on|off (light scanlines),
+ - Any monitor (16:9, 21:9, 4K): the original 4:3 picture with black bars, the pixel art
+   doubled the way it should look (Scale2x/EPX: crisp pixels, only the game's own colours).
+   settings.ini: scaling=scale2x|hq|sharp|integer|smooth|stretch (hq: the xBR upscaler by
+   Hyllian, MIT licence, smoother and rounder), scaling_race= / scaling_menu= for races or
+   menus only, crt=on|off (light scanlines),
    window_size=auto or e.g. 1280x960 (the window can also be resized).
+   An older settings.ini that still has the old default (scaling=hq or scaling=sharp as we
+   wrote it) moves to scale2x once; a value you changed yourself is kept.
  - Updates itself at game start from the latest release on GitHub
    (settings.ini: update=off, or a file named no-update in that folder, turns it off).
 

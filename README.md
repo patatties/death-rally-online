@@ -28,9 +28,11 @@ To remove it: **uninstall.cmd**, or Steam's "Verify integrity of game files".
   clean). Existing saves in the game folder are still loaded.
 - Borderless full screen instead of a display mode switch (alt-tab works), sharp on high-DPI screens.
 - Any monitor (16:9, 21:9, 4K, high refresh): the picture is shown at its original 4:3 with black bars. By
-  default a pixel-art upscaler (xBR) smooths the blocky staircases of the 320x200 races and the 640x480 menus
-  while flat areas stay crisp; the classic sharp pixels are one setting away. The window (`-window` or
-  Alt+Enter) can be resized freely.
+  default the pixel art is doubled the way it should look (Scale2x/EPX: still crisp pixels, only the game's own
+  colours, staircases filled in by exact rules) and then scaled to the screen; plain sharp pixels are one
+  setting away. The window (`-window` or Alt+Enter) can be resized freely. A settings.ini still holding an
+  old default as we wrote it (`scaling=hq` from 0.3.1 to 0.5.0, `scaling=sharp` from 0.2.x) moves to the new
+  default once; a value you chose yourself stays.
 - Updates itself at game start from the latest release here (`update=off` in settings.ini to stop that).
 
 ### Settings
@@ -40,8 +42,9 @@ To remove it: **uninstall.cmd**, or Steam's "Verify integrity of game files".
 | Setting | Values |
 | --- | --- |
 | `display` | `borderless` (default: a window covering the monitor), `fullscreen` (the game's own display mode switch), `window` |
-| `scaling` | `hq` (default: 4:3, the xBR pixel-art upscaler: smooth diagonals and curves, crisp flat areas), `sharp` (4:3, every game pixel a crisp block, edges smoothed by one screen pixel), `integer` (whole multiples only, crispest, smaller), `smooth` (4:3, bilinear, soft), `stretch` (fills the screen, wrong aspect) |
+| `scaling` | `scale2x` (default, also `epx`: 4:3, Scale2x/EPX doubles the pixel art by exact rules - every new pixel is a copy of a neighbour, no blur, no new colours - then whole multiples or sharp-bilinear for the rest), `hq` (4:3, the xBR upscaler: smooth, rounded diagonals and curves), `sharp` (4:3, every game pixel a crisp block, edges smoothed by one screen pixel), `integer` (whole multiples only, crispest, smaller), `smooth` (4:3, bilinear, soft), `stretch` (fills the screen, wrong aspect) |
 | `scaling_race`, `scaling_menu` | the same values for the races (320x200) or the menus (640x480) only, e.g. `scaling_menu=sharp` |
+| `scale2x_max`, `scale2x_max_race`, `scale2x_max_menu` | the largest Scale2x step: `2` (default for races: one doubling), `3` (Scale3x), `4` (Scale2x twice; default for menus, which get 3x at 1440 lines: whole multiples, exact) |
 | `hq_max_pixels` | `3700000` (default): above this picture size (4K, 5K) `hq` upscales in two steps, so it costs no more than at 1440p; lower it for a weak GPU |
 | `crt` | `off` (default), `on`: light scanlines |
 | `window_size` | `auto` (default: the largest multiple of 640x480 that fits) or e.g. `1280x960`: the window's inside at start |
@@ -130,3 +133,5 @@ Death Rally (c) 1996-2009 Remedy Entertainment Ltd. This project is not made or 
 Mod code: MIT licence (see LICENSE). `steam_api.dll` is Valve's Steamworks redistributable, under Valve's
 terms (see THIRD-PARTY-NOTICES.md). The `hq` scaling is a port of Hyllian's xBR-lv2 shader (Copyright (C)
 2011-2016 Hyllian, MIT licence, from the libretro glsl-shaders collection); see `mod\sdlwrap\scale.c`.
+The `scale2x` scaling is our own code, written from the published rules of Eric Johnston's EPX and Andrea
+Mazzoleni's Scale2x/Scale3x.
