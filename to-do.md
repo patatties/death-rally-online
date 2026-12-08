@@ -8,7 +8,8 @@ The single list of open work (see CLAUDE.md). Newest decisions first within each
       (`mod\release.ps1 -Publish`, coordinator). Everything is prepared and tested locally (update test against a
       fake GitHub passes); nothing is pushed yet.
 - [ ] Steam app ID for multiplayer: Spacewar 480 (recommended) or Death Rally's own 358270 (docs/research.md).
-- [ ] Resolution: sharper scaling first (recommended) or a wider race view (big patch work).
+- [ ] Resolution: sharper scaling is done (0.2.0, branch feature/scaling); a wider race view on top of it?
+      Assessment in docs/research.md 5b (1-3 weeks, risky; recommended only after multiplayer).
 
 ## Phase 1 - one-file game, profile, Windows 11 (done in 0.1.0)
 
@@ -30,6 +31,17 @@ The single list of open work (see CLAUDE.md). Newest decisions first within each
 - [ ] `-nosound` crash of the 2009 port when a key skips the intro: fix it in our DLL (low priority)
 - [ ] Launcher: an icon/version resource; a "DeathRally.exe --version"
 
+## Modern resolutions (0.2.0)
+
+- [x] Native resolution, any aspect: 4:3 pillarbox/letterbox, sharp-bilinear shader (settings.ini
+      `scaling=sharp|integer|smooth|stretch`, `crt=on`, `window_size=`), resizable window, borderless window
+      follows its monitor; version overlay and mouse coordinates follow the scaled frame
+- [x] Background scaling test at several virtual sizes (mod\test\scale-test.ps1)
+- [ ] Try it on Peter's monitor (visible): sharpness, alt-tab, a monitor change, F12 in a race
+- [ ] Scaling for the software renderer (`-nogl`) too (now: the game's own scaling)
+- [ ] Scaling test in a real race (now the intro's 320x200 frames; same texture path)
+- [ ] A stronger CRT option (mask, curvature) if wanted
+
 ## Phase 2 - LAN multiplayer
 
 - [ ] Spike (1-2 days): find the multiplayer code in dr.exe (network/serial setup pages, chat, "netgame",
@@ -49,6 +61,5 @@ The single list of open work (see CLAUDE.md). Newest decisions first within each
 
 ## Later / ideas
 
-- [ ] Sharper scaling: integer / sharp-bilinear, optional CRT shader, aspect choice
-- [ ] Wider race view (patch the race renderer; big)
+- [ ] Wider race view (patch the race renderer; big): assessment in docs/research.md 5b
 - [ ] Gamepad hot-plug and modern controllers (SDL 1.2.13 only sees pads present at start)

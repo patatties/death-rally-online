@@ -70,6 +70,13 @@ static void load_settings(void)
                   "# display: borderless (fullscreen window on the desktop, default), fullscreen (the game's own\r\n"
                   "#          fullscreen mode) or window. Alt+Enter still switches between full screen and a window.\r\n"
                   "display=borderless\r\n"
+                  "# scaling: sharp (4:3, sharp pixels without blur, default), integer (whole multiples only),\r\n"
+                  "#          smooth (4:3, bilinear) or stretch (the whole screen)\r\n"
+                  "scaling=sharp\r\n"
+                  "# crt: on (light scanlines) or off (default)\r\n"
+                  "crt=off\r\n"
+                  "# window_size: the window's inside at start, auto (largest multiple of 640x480 that fits) or e.g. 1280x960\r\n"
+                  "window_size=auto\r\n"
                   "# update: on (look for a newer Death Rally Online at start, default) or off\r\n"
                   "update=on\r\n", f);
             fclose(f);
@@ -119,6 +126,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID res)
     set_dpi_aware();
     profile_hook();
     overlay_hook();
+    scale_hook();
     if (g_test) test_init();
     return TRUE;
 }

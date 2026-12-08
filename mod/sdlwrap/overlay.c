@@ -39,6 +39,7 @@ static void WINAPI my_texsub(GLenum target, GLint level, GLint x, GLint y, GLsiz
     if (x == 0 && y == 0 && px) {
         g_in_menu = frame_is_main_menu(px, w, h, fmt, type);
         g_last.px = px; g_last.w = w; g_last.h = h; g_last.fmt = fmt; g_last.type = type;
+        scale_frame(w, h);
     }
     real_texsub(target, level, x, y, w, h, fmt, type, px);
 }
@@ -148,7 +149,7 @@ void overlay_gl(int win_w, int win_h)
 {
     if (!g_in_menu) return;
     int x = vp_x, y = vp_y, w = vp_w, h = vp_h;
-    if (w <= 0 || h <= 0) { x = 0; y = 0; w = win_w; h = win_h; }
+    if (!scale_dest(&x, &y, &w, &h) && (w <= 0 || h <= 0)) { x = 0; y = 0; w = win_w; h = win_h; }   /* scale.c drew the frame there */
     glPushAttrib(GL_ALL_ATTRIB_BITS);
     glMatrixMode(GL_PROJECTION); glPushMatrix(); glLoadIdentity();
     glOrtho(0, 640, 480, 0, -1, 1);

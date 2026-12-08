@@ -4,6 +4,9 @@
  *   frameless window covering the monitor, so there is no display mode switch (no black flashes, alt-tab works,
  *   overlays and screenshots work). fullscreen: as the game asks. window: always a window.
  *   Test mode: always a window (the hidden desktop has no monitor to switch).
+ *   OpenGL windows get SDL_RESIZABLE; scale.c then sizes them (window_size=) and keeps a borderless one on
+ *   its monitor.
+ * SDL_GL_SwapBuffers: scale.c draws the frame into the whole window (scaling=, crt=) first.
  * SDL_GL_SwapBuffers / SDL_UpdateRect: the version in the main menu, test screenshots.
  * SDL_PollEvent: test keys. SDL_Init: the self-update check (folder install) runs in the background.
  */
@@ -60,32 +63,39 @@ __declspec(dllexport) SDL_Surface *__cdecl SDL_SetVideoMode(int w, int h, int bp
     const char *disp = setting("display", "borderless");
     uint32_t f = flags;
     int ow = w, oh = h;
+    BOOL borderless = FALSE;
     /* The game computes its viewport from the size it asks for (fullscreen: the desktop size), so the size
      * stays as asked; only the kind of window changes. */
     if (g_test || !_stricmp(disp, "window")) {
         f &= ~SDL_FULLSCREEN;
+        if (f & SDL_OPENGL) f |= SDL_RESIZABLE;           /* scale.c sizes it; the user may resize it */
     } else if (_stricmp(disp, "fullscreen") && (f & SDL_FULLSCREEN)) {
         int mw, mh; monitor_size(&mw, &mh);
         f = (f & ~SDL_FULLSCREEN) | SDL_NOFRAME;
+        borderless = TRUE;
         if (w != mw || h != mh) dr_log("borderless: the game asks for %dx%d, the monitor is %dx%d", w, h, mw, mh);
         SetEnvironmentVariableA("SDL_VIDEO_WINDOW_POS", "0,0");
         SetEnvironmentVariableA("SDL_VIDEO_CENTERED", NULL);
     } else if (!(f & SDL_FULLSCREEN) && !g_test) {
         SetEnvironmentVariableA("SDL_VIDEO_WINDOW_POS", NULL);
         SetEnvironmentVariableA("SDL_VIDEO_CENTERED", "1");
+        if (f & SDL_OPENGL) f |= SDL_RESIZABLE;
     }
     SDL_Surface *s = r_(w, h, bpp, f);
     dr_log("SDL_SetVideoMode(%d, %d, %d, 0x%x) as (%d, %d, 0x%x) [display=%s] = %p %dx%d %dbpp",
            ow, oh, bpp, flags, w, h, f, disp, (void *)s, s ? s->w : 0, s ? s->h : 0, s && s->format ? s->format->BitsPerPixel : 0);
     if (s) { g_screen = s; g_win_w = s->w; g_win_h = s->h; g_gl = (f & SDL_OPENGL) != 0; }
+    scale_video_mode(s, f, borderless);
     return s;
 }
 
 __declspec(dllexport) void __cdecl SDL_GL_SwapBuffers(void)
 {
     REAL(void (__cdecl *)(void), "SDL_GL_SwapBuffers");
-    overlay_gl(g_win_w, g_win_h);
-    if (g_test) test_frame_gl(g_win_w, g_win_h);
+    int w = g_win_w, h = g_win_h;
+    scale_present(&w, &h);                        /* the frame, scaled to the window as it is now */
+    overlay_gl(w, h);
+    if (g_test) test_frame_gl(w, h);
     r_();
 }
 
@@ -106,7 +116,9 @@ __declspec(dllexport) int __cdecl SDL_PollEvent(SDL_Event *ev)
         /* the test desktop gets no real input anyway; scripted keys only */
         if (ev && test_poll(ev)) return 1;
     }
-    return r_(ev);
+    int r = r_(ev);
+    if (r && ev) scale_mouse(ev);
+    return r;
 }
 
 __declspec(dllexport) void __cdecl SDL_WM_SetCaption(const char *title, const char *icon)

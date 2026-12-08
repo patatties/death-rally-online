@@ -4,6 +4,7 @@
 #
 #   dr.ps1 start [-Exe folder|single] [-GameArgs '...'] [-GameDir dir] [-SingleExe file] [-ProfileDir dir]
 #                [-UpdateUrl http://127.0.0.1:port/releases.json] [-Visible]     prints the game's pid
+#                [-Size 1920x1080] [-Settings 'scaling=integer;crt=on']   window size (virtual monitor) and settings.ini
 #          updates are off in tests unless -UpdateUrl points at a test server (mod\test\update-test.ps1)
 #          folder: <GameDir>\dr.exe (default dist\DeathRally, a folder install with our SDL.dll)
 #          single: dist\DeathRally.exe (one-file build); its profile goes to dist\test-profile, run folder
@@ -24,7 +25,9 @@ param(
     [switch]$Visible,
     [string]$SingleExe,      # start -Exe single: another copy of DeathRally.exe (update tests)
     [string]$ProfileDir,      # start: the profile folder (default dist\test-profile)
-    [string]$UpdateUrl       # start: self-update test against this release JSON (http allowed); default: updates off
+    [string]$UpdateUrl,       # start: self-update test against this release JSON (http allowed); default: updates off
+    [string]$Size,           # start: the test window's inside, e.g. 1920x1080 (a virtual monitor size for scaling tests; default 640x480)
+    [string]$Settings        # start: extra settings.ini lines for this run, e.g. "scaling=integer;crt=on" (written into the test profile)
 )
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path -Parent (Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path))
@@ -161,6 +164,11 @@ switch ($Action) {
         $Desk = if ($Visible) { 'Default' } else { 'dr-test' }
         $before = @(Get-TestPids)
         $env:DR_PROFILE = if ($ProfileDir) { [IO.Path]::GetFullPath($ProfileDir) } else { Join-Path $repo 'dist\test-profile' }
+        if ($Size) { $env:DR_TEST_SIZE = $Size } else { Remove-Item env:DR_TEST_SIZE -ErrorAction SilentlyContinue }
+        if ($PSBoundParameters.ContainsKey('Settings')) {
+            New-Item -ItemType Directory -Force $env:DR_PROFILE | Out-Null
+            Set-Content (Join-Path $env:DR_PROFILE 'settings.ini') (($Settings -split ';') + 'update=off') -Encoding ASCII
+        }
         if ($Exe -eq 'single') {
             $file = if ($SingleExe) { [IO.Path]::GetFullPath($SingleExe) } else { Join-Path $repo 'dist\DeathRally.exe' }
             $dir = Split-Path $file
