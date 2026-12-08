@@ -89,8 +89,8 @@ void test_frame_gl(int w, int h);
 void test_frame_surface(SDL_Surface *s);
 int test_poll(SDL_Event *ev);                   /* 1: a scripted key event was put in *ev */
 
-/* ---- net.c: multiplayer feasibility spike (DR_NETSPIKE=1 or settings.ini netspike=1) */
-void net_hook(void);
+/* ---- lan.c (setup screens) + net.c (transport): LAN multiplayer, on unless settings.ini multiplayer=off */
+void lan_hook(void);
 
 /* ---- update.c: self-update of a folder install */
 void update_start(void);
