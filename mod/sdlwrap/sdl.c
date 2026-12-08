@@ -8,7 +8,8 @@
  *   its monitor.
  * SDL_GL_SwapBuffers: scale.c draws the frame into the whole window (scaling=, crt=) first.
  * SDL_GL_SwapBuffers / SDL_UpdateRect: the version in the main menu, test screenshots.
- * SDL_PollEvent: test keys. SDL_Init: the self-update check (folder install) runs in the background.
+ * SDL_PollEvent: test keys. SDL_Init: the pre-launcher window and our hooks (main.c late_init), then the
+ *   self-update check (folder install) in the background.
  */
 #include "dronline.h"
 #include <stdio.h>
@@ -37,6 +38,7 @@ static BOOL g_gl;
 __declspec(dllexport) int __cdecl SDL_Init(uint32_t flags)
 {
     REAL(int (__cdecl *)(uint32_t), "SDL_Init");
+    late_init();                                  /* the pre-launcher window (once), then our hooks */
     if (g_test) {
         /* never at a position on the user's screen; the hidden desktop has room anyway */
         SetEnvironmentVariableA("SDL_VIDEO_WINDOW_POS", "0,0");
@@ -95,6 +97,7 @@ __declspec(dllexport) void __cdecl SDL_GL_SwapBuffers(void)
     int w = g_win_w, h = g_win_h;
     scale_present(&w, &h);                        /* the frame, scaled to the window as it is now */
     overlay_gl(w, h);
+    prelaunch_art_capture();
     if (g_test) test_frame_gl(w, h);
     r_();
 }

@@ -11,7 +11,15 @@ INSTALL
     multiplayer). Nothing else is changed.
     (Not a Steam copy? Run in PowerShell:
      powershell -ExecutionPolicy Bypass -File install.ps1 -GameDir "C:\path\to\Death Rally")
- 4. Start Death Rally as always. The mod version is shown small at the bottom right of the main menu.
+ 4. Start Death Rally as always. First the Death Rally Online window opens: press Play.
+    The mod version is shown small at the bottom right of the main menu.
+
+THE SETTINGS WINDOW (version 0.5)
+ Before the game starts: display mode, scaling, updates (Game tab), Multiplayer Race on/off,
+ LAN port, Steam app id (Multiplayer tab), log level off/normal/debug, the log folder and a
+ folder to copy the logs to, one subfolder per PC (Logging tab). Play saves only what you
+ changed into settings.ini. Untick "Show at every start" to skip it; hold Shift while the game
+ starts (or launch option -launcher) to get it back.
 
 WHAT IT DOES (version 0.4)
  - Multiplayer for 2 to 4 players over LAN or over the internet through Steam, with a lobby

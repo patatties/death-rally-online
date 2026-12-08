@@ -263,8 +263,10 @@ static void send_ack(Peer *p)
     p->ack_due = 0;
 }
 
+static int rto(const Peer *p);
 static void tx_send(Peer *p, TxPkt *t)
 {
+    if (t->tries && DR_DEBUG_ON) dr_dbg("net: resend seq %u kind %u (%u bytes) to %s, try %u, rto %d ms", t->seq, t->kind, t->len, p->name, t->tries + 1, rto(p));
     uint8_t buf[sizeof(PktData) + MAXDATA];
     PktData *d = (PktData *)buf;
     hdr(&d->h, T_DATA, p->id);
@@ -701,12 +703,39 @@ static void steam_advert(void)
 
 static void lobby_bytes(const uint8_t *d, int n) { q_put(g_lobby_q, &g_lobby_w, g_lobby_r, d, n); }
 
+/* debug: the rare packet types one by one, the frequent ones (data, acks, lobby, adverts) counted, every 5 s */
+static uint32_t g_dbg_count[T_ACK + 1];
+static void dbg_packet(const Hdr *h, int n, const NetAddr *from)
+{
+    static const char *names[] = { "?", "lobby", "advert", "join", "roster", "leave", "closed", "start", "start-ack", "data", "ack" };
+    int t = h->type <= T_ACK ? h->type : 0;
+    g_dbg_count[t]++;
+    if (t == T_DATA || t == T_ACK || t == T_LOBBY || t == T_ADVERT) return;
+    dr_dbg("net: got %s (%d bytes) from %08x via %s", names[t], n, h->from, from->kind == NET_STEAM ? "Steam" : "UDP");
+}
+
+static void dbg_summary(void)
+{
+    static DWORD last;
+    DWORD now = GetTickCount();
+    if (!DR_DEBUG_ON || now - last < 5000) return;
+    last = now;
+    if (!g_dbg_count[T_DATA] && !g_dbg_count[T_ACK] && !g_dbg_count[T_LOBBY] && !g_dbg_count[T_ADVERT]) return;
+    char rtt[128] = ""; int k = 0;
+    for (int i = 0; g_session && i < g_count && k < (int)sizeof rtt - 32; i++)
+        if (i != g_my_slot) k += snprintf(rtt + k, sizeof rtt - k, " %s %d ms (rto %d)", g_peer[i].name, g_peer[i].srtt, rto(&g_peer[i]));
+    dr_dbg("net: last 5 s received data %u, ack %u, lobby %u, advert %u; since the start %u datagrams sent, %u resends%s%s", g_dbg_count[T_DATA],
+           g_dbg_count[T_ACK], g_dbg_count[T_LOBBY], g_dbg_count[T_ADVERT], g_stat_dgram, g_stat_resend, k ? "; round trip" : "", rtt);
+    memset(g_dbg_count, 0, sizeof g_dbg_count);
+}
+
 static void on_packet(const uint8_t *buf, int n, const NetAddr *from)
 {
     if (n < (int)sizeof(Hdr)) return;
     const Hdr *h = (const Hdr *)buf;
     if (memcmp(h->magic, "DRL", 3) || h->proto != PROTO || h->from == g_id) return;
     if (h->to && h->to != g_id) return;
+    if (DR_DEBUG_ON) dbg_packet(h, n, from);
     switch (h->type) {
     case T_LOBBY: {
         if (!g_lobby || g_session || n < (int)offsetof(PktLobby, data)) return;
@@ -826,6 +855,7 @@ static void periodic(void)
 {
     static DWORD last_ad, last_roster, last_join, last_ping, last_start;
     DWORD now = GetTickCount();
+    dbg_summary();
     if ((g_role == 1 || (g_session && g_steam_hosting)) && now - last_ad >= 500) {   /* host: advertise */
         last_ad = now;
         if (g_mode == NET_STEAM) steam_advert();
