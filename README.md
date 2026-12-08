@@ -72,7 +72,7 @@ Windows, PowerShell, [llvm-mingw](https://github.com/mstorsjo/llvm-mingw) (in `m
     .\mod\build.ps1
 
 Tests run in the background (invisible desktop, no sound): `mod\test\dr.ps1`, `mod\test\update-test.ps1`,
-`mod\test\lan2.ps1` (2-4 copies play a LAN netgame on this PC). How multiplayer works: [docs/netcode.md](docs/netcode.md).
+`mod\test\scale-test.ps1`, `mod\test\lan2.ps1` (2-4 copies play a LAN netgame on this PC). How multiplayer works: [docs/netcode.md](docs/netcode.md).
 See [docs/research.md](docs/research.md) for how the game works and the plan.
 
 Death Rally (c) 1996-2009 Remedy Entertainment Ltd. This project is not made or endorsed by Remedy.
