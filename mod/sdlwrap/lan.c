@@ -289,6 +289,7 @@ static BOOL host_wait(NetSettings *s)
             dr_log("lan: waiting room: %d player(s)", n);
         }
         int k = getScanCode();
+        if (k) dr_dbg("lan: waiting room: key 0x%02x, %d player(s)", k, n);
         if (k == SC_ESC) break;
         if (k == SC_F2 && steam) { if (!steam_invite_overlay()) dr_log("lan: no lobby yet for the invite dialog"); }
         if ((k == SC_ENTER || k == SC_KP_ENTER) && n >= 2) { started = TRUE; break; }

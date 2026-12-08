@@ -6,8 +6,6 @@
 
 char g_game_dir[MAX_PATH], g_profile[MAX_PATH];
 BOOL g_test, g_single;
-static FILE *g_logf;
-static CRITICAL_SECTION g_log_cs;
 
 /* found by the updaters in a new SDL.dll before it is installed: proves the download is ours, of that version */
 __attribute__((used)) const char g_version_marker[] = "DRONLINE-VERSION=" DR_VERSION;
@@ -18,25 +16,28 @@ BOOL env_is(const char *name, const char *val)
     return n && n < sizeof v && !strcmp(v, val);
 }
 
-void dr_log(const char *fmt, ...)
+void dr_mkdirs(const char *path)               /* the parent folders of path */
 {
-    if (!g_logf) return;
-    EnterCriticalSection(&g_log_cs);
-    SYSTEMTIME t; GetLocalTime(&t);
-    fprintf(g_logf, "%02d:%02d:%02d.%03d ", t.wHour, t.wMinute, t.wSecond, t.wMilliseconds);
-    va_list ap; va_start(ap, fmt); vfprintf(g_logf, fmt, ap); va_end(ap);
-    fputc('\n', g_logf); fflush(g_logf);
-    LeaveCriticalSection(&g_log_cs);
+    char p[MAX_PATH]; snprintf(p, sizeof p, "%s", path);
+    for (char *s = p + 3; *s; s++) if (*s == '\\' || *s == '/') { char c = *s; *s = 0; CreateDirectoryA(p, NULL); *s = c; }
 }
 
-static void mkdirs(const char *dir)
+static void mkdirs(const char *dir) { char p[MAX_PATH]; snprintf(p, sizeof p, "%s\\", dir); dr_mkdirs(p); }
+
+static char g_ini[4096];
+
+/* settings.ini read again (the pre-launcher wrote it); extra: "key=value" lines added in memory only */
+void settings_reload(const char *extra)
 {
-    char p[MAX_PATH]; snprintf(p, sizeof p, "%s\\", dir);
-    for (char *s = p + 3; *s; s++) if (*s == '\\') { *s = 0; CreateDirectoryA(p, NULL); *s = '\\'; }
+    char p[MAX_PATH]; snprintf(p, sizeof p, "%s\\settings.ini", g_profile);
+    FILE *f = fopen(p, "rb");
+    size_t n = 0;
+    if (f) { n = fread(g_ini, 1, sizeof g_ini - 1, f); fclose(f); }
+    g_ini[n] = 0;
+    if (extra && *extra && n + strlen(extra) + 2 < sizeof g_ini) { strcat(g_ini, "\n"); strcat(g_ini, extra); }
 }
 
 /* settings.ini in the profile: plain "key=value" lines, '#' or ';' starts a comment */
-static char g_ini[4096];
 const char *setting(const char *key, const char *def)
 {
     static char val[16][128]; static int slot;
@@ -101,10 +102,10 @@ static void set_dpi_aware(void)
 
 BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID res)
 {
-    (void)res;
+    if (reason == DLL_PROCESS_DETACH) { log_close(res != NULL); return TRUE; }
     if (reason != DLL_PROCESS_ATTACH) return TRUE;
     DisableThreadLibraryCalls(inst);
-    InitializeCriticalSection(&g_log_cs);
+    log_init();
     GetModuleFileNameA(inst, g_game_dir, sizeof g_game_dir);
     char *s = strrchr(g_game_dir, '\\'); if (s) *s = 0;
     g_test = env_is("DR_TEST", "1");
@@ -120,16 +121,38 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID res)
         snprintf(g_profile, sizeof g_profile, "%s\\Documents\\My Games\\Death Rally", up);
     }
     mkdirs(g_profile);
-    char p[MAX_PATH]; snprintf(p, sizeof p, "%s\\dr-online.log", g_profile);
-    g_logf = fopen(p, "w");
     dr_log("Death Rally Online %s, game folder %s, profile %s%s%s", DR_VERSION, g_game_dir, g_profile,
            g_single ? ", one-file build" : "", g_test ? ", TEST MODE" : "");
     load_settings();
+    log_open();                     /* log_level / log_folder from settings.ini; the lines above go in first */
     set_dpi_aware();
-    profile_hook();
+    profile_hook();                 /* now: dr.exe may read dr.cfg before SDL_Init */
+    if (g_test) test_init();
+    /* the other hooks read settings the pre-launcher may change: SDL_Init, after its window (late_init) */
+    return TRUE;
+}
+
+/* SDL_Init, the first time: the pre-launcher (it may change settings.ini), then the hooks that read it. dr.exe
+ * draws nothing and touches no OpenGL before SDL_Init. */
+void late_init(void)
+{
+    static BOOL done;
+    if (done) return;
+    done = TRUE;
+    prelaunch_run();
+    settings_reload(NULL);
+    log_apply();
+    /* debug logging includes the scaler's timing (perf_log) unless settings.ini says otherwise */
+    if (DR_DEBUG_ON && !setting("perf_log", NULL)) settings_reload("perf_log=on");
+    if (DR_DEBUG_ON) {                                   /* the settings this start runs with */
+        for (const char *l = g_ini; *l; ) {
+            const char *e = strchr(l, '\n'); size_t n = e ? (size_t)(e - l) : strlen(l);
+            while (n && (l[n - 1] == '\r' || l[n - 1] == ' ')) n--;
+            if (n && *l != '#' && *l != ';') dr_dbg("settings: %.*s", (int)n, l);
+            l = e ? e + 1 : l + strlen(l);
+        }
+    }
     overlay_hook();
     scale_hook();
     lan_hook();
-    if (g_test) test_init();
-    return TRUE;
 }

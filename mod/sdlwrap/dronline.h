@@ -56,9 +56,31 @@ extern char g_game_dir[MAX_PATH];   /* folder of dr.exe (the run folder for the 
 extern char g_profile[MAX_PATH];    /* %USERPROFILE%\Documents\My Games\Death Rally (DR_PROFILE in tests) */
 extern BOOL g_test;                 /* DR_TEST=1: test helper mod\test\dr.ps1 */
 extern BOOL g_single;               /* started by the one-file DeathRally.exe (DR_PAK set) */
-void dr_log(const char *fmt, ...);
 BOOL env_is(const char *name, const char *val);
 const char *setting(const char *key, const char *def);   /* settings.ini in the profile: key=value */
+void settings_reload(const char *extra);       /* settings.ini read again (+ extra "key=value" lines, in memory only) */
+void dr_mkdirs(const char *path);               /* creates the parent folders of path */
+void late_init(void);                           /* SDL_Init: pre-launcher, then the hooks that read settings */
+
+/* ---- log.c: dr-online.log (log_level, log_folder, log_copy_to in settings.ini) */
+enum { LOG_OFF, LOG_NORMAL, LOG_DEBUG };
+extern int g_log_level;
+#define DR_DEBUG_ON (g_log_level >= LOG_DEBUG)
+void dr_log(const char *fmt, ...);              /* a normal line */
+void dr_dbg(const char *fmt, ...);              /* a debug line (log_level=debug only) */
+void log_init(void);                            /* DllMain, first */
+void log_open(void);                            /* DllMain, after the settings: lines so far go into the file */
+void log_apply(void);                           /* after the pre-launcher: level, folder and copying again */
+void log_copy_start(void);
+void log_close(BOOL process_exit);              /* DLL_PROCESS_DETACH: last lines, last copy */
+int log_level_of(const char *v);                /* "off"/"normal"/"debug" (0/1/2) -> LOG_*, -1 unknown */
+BOOL log_copy_dir(const char *dir, char out[MAX_PATH]);   /* <dir>\<COMPUTERNAME>, FALSE: cannot write there */
+const char *log_path(void);
+const char *log_dir(void);
+
+/* ---- prelaunch.c: the settings window before the game starts (SDL_Init) */
+void prelaunch_run(void);                       /* shows it unless skipped; Quit ends the process */
+void prelaunch_art_capture(void);               /* SDL_GL_SwapBuffers: the main menu picture for its header */
 
 /* ---- profile.c: dr.exe's fopen goes to the profile folder for everything it writes */
 void profile_hook(void);
@@ -83,7 +105,6 @@ BOOL scale_window_to_frame(int wx, int wy, int *fx, int *fy);
 void scale_mouse(SDL_Event *ev);                /* mouse events: window -> frame coordinates */
 void scale_resize_client(int cw, int ch);       /* test helper: resize the window's inside */
 void scale_redraw(const char *mode, int *cw, int *ch);   /* test helper: the frame again in another scaling mode (NULL: normal) */
-
 /* ---- testmode.c */
 void test_init(void);
 void test_frame_gl(int w, int h);

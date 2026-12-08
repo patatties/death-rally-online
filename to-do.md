@@ -25,7 +25,22 @@ The single list of open work (see CLAUDE.md). Newest decisions first within each
 - [ ] Try the mod on Peter's real Steam install once (visible, with Peter): Steam's launch of dr.exe, the
       borderless window on his monitor, sound, gamepad
 - [ ] The version is not drawn with the software renderer (`-nogl`): detect the main menu from the surface too
-- [ ] Settings in the game itself (display mode, updates) instead of only settings.ini
+- [x] 0.5.0: a settings window before the game starts (mod\sdlwrap\prelaunch.c, in SDL.dll at the first
+      SDL_Init, so both DeathRally.exe and the Steam install get it): Game / Multiplayer / Logging tabs, Play
+      writes only changed keys to settings.ini, "show at every start" (Shift or -launcher brings it back),
+      header art from the player's own main menu (launcher-art.bmp in the profile); background test
+      mod\test\prelaunch-test.ps1 (pictures of every tab, settings round trip, Quit, test runs skip it)
+- [x] 0.5.0: central log (mod\sdlwrap\log.c): log_level off/normal/debug (dr_dbg traces in net, steam, lan,
+      update, settings; debug turns on the scaler's perf_log), log_folder, log_copy_to (<dir>\<COMPUTERNAME>,
+      every 2 s and at exit), dr-online-prev.log, 16 MB cap
+- [ ] Peter: try the settings window on his PCs (visible): Shift at start, the folder picker, log_copy_to into
+      OneDrive from both PCs
+- [ ] Settings window: a Dutch translation (Generals' pre-launcher has one); more settings (crt, window_size,
+      scaling_race/menu) if wanted
+- [ ] The update toggle of the settings window counts from the next start for DeathRally.exe (its launcher
+      checks before dr.exe and the window run); show the launcher's update status in the window
+- [ ] Settings in the game itself (display mode, updates) instead of only settings.ini (the pre-launcher window
+      covers most of it since 0.5.0)
 - [ ] Show "update installed, active at next start" in the main menu after a folder-install update
 - [ ] `-nosound` crash of the 2009 port when a key skips the intro: fix it in our DLL (low priority)
 - [ ] Launcher: an icon/version resource; a "DeathRally.exe --version"

@@ -135,11 +135,13 @@ static DWORD WINAPI update_thread(void *arg)
 
     char api[1024] = UPD_REPO_API "/latest", version[32];
     if (g_test) GetEnvironmentVariableA("DR_UPDATE_URL", api, sizeof api);
+    dr_dbg("update: asking %s (we are %s)", api, DR_VERSION);
     upd_log = dr_log;
     upd_allow_http = g_test;
     upd_agent = L"death-rally-online-updater/" WSTR(DR_VERSION_RAW);
     ZFile files[MAX_FILES];
     int nf = 0, r = upd_fetch(api, DR_VERSION, version, files, &nf, 4000, NULL, NULL);
+    dr_dbg("update: result %d%s%s, %d file(s)", r, r == UPD_GOT ? ", version " : "", r == UPD_GOT ? version : "", nf);
     if (r == UPD_GOT) {
         if (install(files, nf)) dr_log("update: version %s installed, it runs from the next start", version);
         for (int i = 0; i < nf; i++) free(files[i].data);

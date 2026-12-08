@@ -163,6 +163,7 @@ static void __cdecl steamnet_debug(int level, const char *msg)
 {
     static int count;                    /* enough to see a failing connection, not a flood */
     if (count++ < 200) dr_log("steamnet[%d]: %s", level, msg);
+    else dr_dbg("steamnet[%d]: %s", level, msg);   /* debug: all of them */
 }
 
 static BOOL load_dll(void)
@@ -189,6 +190,7 @@ static void real_callbacks(void)
     NetGame list[MAX_LIST]; int nlist = -1;
     uint64_t join_host = 0, join_lobby = 0, failed[8]; int nfailed = 0;
     while (st.MDNext(st.pipe, &cb)) {
+        dr_dbg("steam: callback %d", (int)cb.id);
         if (cb.id == CB_CALL_DONE) {
             uint64_t call; memcpy(&call, cb.param, 8);
             if (call && call == st.lobby_call) {
@@ -363,7 +365,7 @@ static BOOL real_start(void)
     st.user = st.User(); st.friends = st.Friends(); st.mm = st.MM(); st.nm = st.NM(); st.utils = st.Utils(); st.nu = st.NU();
     st.me = st.GetSteamID(st.user);
     snprintf(st.persona, sizeof st.persona, "%s", st.PersonaName(st.friends));
-    if (st.SetDebugOutput) st.SetDebugOutput(st.nu, 4 /* k_ESteamNetworkingSocketsDebugOutputType_Warning */, steamnet_debug);
+    if (st.SetDebugOutput) st.SetDebugOutput(st.nu, DR_DEBUG_ON ? 5 : 4 /* Msg (debug log) : Warning */, steamnet_debug);
     st.InitRelay(st.nu);
     dr_log("steam: ready, app %u", st.GetAppID(st.utils));   /* no account name or ID in the log */
     return TRUE;
@@ -579,6 +581,7 @@ void steam_send(uint64_t to, const void *data, int n)
         int r = st.SendMessageToUser(st.nm, &id, data, (uint32_t)n, SEND_UNRELIABLE, 0);
         static int logged;
         if (r != 1 && logged++ < 20) dr_log("steam: send of %d bytes refused (result %d)", n, r);
+        else if (r != 1) dr_dbg("steam: send of %d bytes refused (result %d)", n, r);
         return;
     }
     if (st.loss && rand() % 100 < st.loss) return;

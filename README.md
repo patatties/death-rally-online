@@ -15,7 +15,8 @@ and brings back its multiplayer: over LAN and over the internet through Steam, w
    puts the mod's `SDL.dll` in its place and adds Valve's `steam_api.dll` (for Steam multiplayer). Nothing
    else is changed.
    Not a Steam copy? `powershell -ExecutionPolicy Bypass -File install.ps1 -GameDir "C:\path\to\Death Rally"`
-4. Start Death Rally as always. The mod's version is shown small at the bottom right of the main menu.
+4. Start Death Rally as always. First the **Death Rally Online** window opens (see below): press **Play**.
+   The mod's version is shown small at the bottom right of the main menu.
 
 To remove it: **uninstall.cmd**, or Steam's "Verify integrity of game files".
 
@@ -48,8 +49,31 @@ To remove it: **uninstall.cmd**, or Steam's "Verify integrity of game files".
 | `multiplayer` | `on` (default), `off`: no Multiplayer Race menu |
 | `lan_port` | UDP port for LAN games, default `20480` (the next 7 are used for more copies on one PC) |
 | `steam_appid` | `480` (default, Valve's shared Spacewar app: see below); only change it if you know why |
+| `log_level` | `normal` (default), `debug` (also every network, Steam, scaling and update step), `off` |
+| `log_folder` | where `dr-online.log` goes; empty (default): the profile folder |
+| `log_copy_to` | a folder the logs are copied to every 2 s while the game runs, in a subfolder per PC (`<folder>\<PC name>\`); empty (default): no copy |
+| `launcher` | `on` (default): the settings window at every start; `off`: straight into the game |
 
 F12 in a race still switches between the chosen scaling and plain bilinear, as in the original port.
+
+### The settings window (0.5)
+
+Before the game starts, a small **Death Rally Online** window shows the most useful settings on three tabs:
+
+- **Game**: display mode (borderless, fullscreen, window), scaling, look for updates at start.
+- **Multiplayer**: Multiplayer Race on/off, the LAN port, the Steam app id.
+- **Logging**: log level (off, normal, debug), the log folder, and a folder to copy the logs to (for example a
+  OneDrive folder, to collect the logs of several PCs in one place: each PC gets its own subfolder).
+
+**Play** saves only what you changed into `settings.ini` (its comments and other lines stay) and starts the
+game; **Quit** leaves without starting it. Untick "Show at every start" to go straight into the game; to get the
+window back, **hold Shift** while the game starts, or start it with `-launcher` (in Steam: Properties, Launch
+options). `-nolauncher` skips it once. A Steam invite (`+connect_lobby`) always starts straight away.
+The logo in its header is the game's own: the first time the main menu is shown, its picture is kept in the
+profile (`launcher-art.bmp`); until then the window shows the name in plain type.
+
+Logs: `dr-online.log` (this start) and `dr-online-prev.log` (the start before), each at most 16 MB, with the
+time on every line. The one-file `DeathRally.exe` also writes `update\update.log` in the profile.
 
 ## Playing over LAN
 
