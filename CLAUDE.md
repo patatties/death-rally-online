@@ -42,6 +42,9 @@ first open item (through sub-agents).
 - **to-do.md is the single list of open work.** Add every new problem or wish; mark finished items; update it
   in the same commit as the work.
 - **Branches:** work happens on `dev`; `main` gets `dev` for releases.
+- **Always publish (Peter, 2026-12-08):** every finished, tested change is merged and released (raise
+  `mod\VERSION`, merge `dev` into `main`, `mod\release.ps1 -Publish`) without asking first; a dedicated
+  release sub-agent may do this.
 - **Two deliverables:**
   - the public mod: `dist\death-rally-online-<version>.zip` (our SDL.dll + install/uninstall scripts + readme),
     installed by players into their own Steam game (`install.cmd`); released on GitHub by `mod\release.ps1 -Publish`
