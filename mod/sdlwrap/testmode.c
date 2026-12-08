@@ -8,6 +8,8 @@
  *   dr-test-<pid>.mouse  lines "<x> <y>": window client points; the log gets them in frame coordinates
  *                        (scale.c's mapping, as SDL_PollEvent applies it to mouse events)
  *   dr-test-<pid>.size   "<w>x<h>": the window is resized to that inside size, as a user dragging its edge
+ *   dr-test-<pid>.compare lines "<scaling> <path>": the current frame drawn again in that scaling mode (hq,
+ *                        sharp, ...) and saved there as a BMP, all in one present (the same game frame)
  * The request file is deleted when it is done.
  */
 #include "dronline.h"
@@ -16,8 +18,9 @@
 #include <stdlib.h>
 #include <string.h>
 
-static char g_marker[MAX_PATH], g_shot[MAX_PATH], g_frame[MAX_PATH], g_keys[MAX_PATH], g_mouse[MAX_PATH], g_size[MAX_PATH];
+static char g_marker[MAX_PATH], g_shot[MAX_PATH], g_frame[MAX_PATH], g_keys[MAX_PATH], g_mouse[MAX_PATH], g_size[MAX_PATH], g_compare[MAX_PATH];
 static DWORD g_last_check;
+static char g_compare_req[2048];   /* a .compare request, done at the next GL present */
 
 static void remove_marker(void) { DeleteFileA(g_marker); }
 
@@ -79,6 +82,7 @@ void test_init(void)
     snprintf(g_keys, sizeof g_keys, "%s\\dr-test-%lu.keys", dir, pid);
     snprintf(g_mouse, sizeof g_mouse, "%s\\dr-test-%lu.mouse", dir, pid);
     snprintf(g_size, sizeof g_size, "%s\\dr-test-%lu.size", dir, pid);
+    snprintf(g_compare, sizeof g_compare, "%s\\dr-test-%lu.compare", dir, pid);
     FILE *f = fopen(g_marker, "w"); if (f) { fprintf(f, "%lu\n", pid); fclose(f); }
     atexit(remove_marker);
     AddVectoredExceptionHandler(0, on_crash);
@@ -133,13 +137,12 @@ static BOOL poll_requests(char *shot, size_t cap)
         if (sscanf(p, "%dx%d", &w, &h) == 2) scale_resize_client(w, h);
         DeleteFileA(g_size);
     }
+    if (read_request(g_compare, g_compare_req, sizeof g_compare_req)) DeleteFileA(g_compare);
     return read_request(g_shot, shot, cap);
 }
 
-void test_frame_gl(int w, int h)
+static void read_back(const char *p, int w, int h)
 {
-    char p[MAX_PATH];
-    if (!poll_requests(p, sizeof p) || w <= 0 || h <= 0) return;
     int stride = (w * 3 + 3) & ~3;
     uint8_t *b = malloc((size_t)stride * h);
     if (!b) return;
@@ -148,6 +151,29 @@ void test_frame_gl(int w, int h)
     glReadPixels(0, 0, w, h, 0x80E0 /* GL_BGR */, GL_UNSIGNED_BYTE, b);   /* bottom-up, as a BMP wants */
     save_bmp(p, w, h, b, stride);
     free(b);
+}
+
+void test_frame_gl(int w, int h)
+{
+    char p[MAX_PATH];
+    BOOL shot = poll_requests(p, sizeof p);
+    if (w <= 0 || h <= 0) return;
+    if (g_compare_req[0]) {             /* the same frame in other scaling modes, then the normal picture again */
+        for (char *l = strtok(g_compare_req, "\r\n"); l; l = strtok(NULL, "\r\n")) {
+            char mode[32], path[MAX_PATH];
+            if (sscanf(l, "%31s %259[^\r\n]", mode, path) != 2) continue;
+            int cw = w, ch = h;
+            scale_redraw(mode, &cw, &ch);
+            overlay_gl(cw, ch);
+            read_back(path, cw, ch);
+            dr_log("test: compare %s %dx%d -> %s", mode, cw, ch, path);
+        }
+        g_compare_req[0] = 0;
+        scale_redraw(NULL, &w, &h);
+        overlay_gl(w, h);
+    }
+    if (!shot) return;
+    read_back(p, w, h);
     dr_log("test: screenshot %dx%d -> %s", w, h, p);
     DeleteFileA(g_shot);
 }

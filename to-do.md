@@ -37,9 +37,15 @@ The single list of open work (see CLAUDE.md). Newest decisions first within each
       `scaling=sharp|integer|smooth|stretch`, `crt=on`, `window_size=`), resizable window, borderless window
       follows its monitor; version overlay and mouse coordinates follow the scaled frame
 - [x] Background scaling test at several virtual sizes (mod\test\scale-test.ps1)
+- [x] 0.2.1: less blocky by default: `scaling=hq` (xBR-lv2 pixel-art upscaler, MIT), `scaling_race=` /
+      `scaling_menu=`, FBO step above 3.7 Mpx (4K), background test with a real race (mod\test\upscale-test.ps1)
+- [ ] Peter: judge `hq` on his 3440x1440 monitor (race and menus); maybe `scaling_menu=sharp` if the menus
+      look too smooth. A softer/stronger variant (Super-xBR or ScaleFX, both MIT) if wanted
+- [ ] Measure `hq` on a modest GPU for real: the laptop's AMD 780M could not be forced for OpenGL
+      (SHIM_MCCOMPAT ignored); the RTX 4070 numbers are in the PR
 - [ ] Try it on Peter's monitor (visible): sharpness, alt-tab, a monitor change, F12 in a race
 - [ ] Scaling for the software renderer (`-nogl`) too (now: the game's own scaling)
-- [ ] Scaling test in a real race (now the intro's 320x200 frames; same texture path)
+- [x] Scaling test in a real race (mod\test\upscale-test.ps1 starts a new game and signs up for a race)
 - [ ] A stronger CRT option (mask, curvature) if wanted
 
 ## Phase 2 - LAN multiplayer (0.3.0)

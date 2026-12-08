@@ -82,6 +82,7 @@ BOOL scale_dest(int *x, int *y, int *w, int *h);    /* the frame in the window (
 BOOL scale_window_to_frame(int wx, int wy, int *fx, int *fy);
 void scale_mouse(SDL_Event *ev);                /* mouse events: window -> frame coordinates */
 void scale_resize_client(int cw, int ch);       /* test helper: resize the window's inside */
+void scale_redraw(const char *mode, int *cw, int *ch);   /* test helper: the frame again in another scaling mode (NULL: normal) */
 
 /* ---- testmode.c */
 void test_init(void);

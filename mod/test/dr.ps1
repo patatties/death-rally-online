@@ -12,10 +12,11 @@
 #   dr.ps1 list                         the desktop and the windows of the test processes
 #   dr.ps1 shot  -Out file.png [-Id pid]  a frame from inside the game (our SDL.dll, glReadPixels / surface)
 #   dr.ps1 wshot -Out file.png          PrintWindow of the game window (black for OpenGL on a hidden desktop)
+#   dr.ps1 compare -Out prefix [-Modes 'sharp hq']   one game frame in several scaling modes: <prefix>-<mode>.png
 #   dr.ps1 keys  -Keys 'enter down esc' [-Id pid] [-Hold ms] [-Pause ms]   keys injected into SDL_PollEvent
 #   dr.ps1 stop
 param(
-    [Parameter(Position = 0, Mandatory)][ValidateSet('start', 'list', 'shot', 'frame', 'wshot', 'keys', 'stop')][string]$Action,
+    [Parameter(Position = 0, Mandatory)][ValidateSet('start', 'list', 'shot', 'frame', 'wshot', 'compare', 'keys', 'stop')][string]$Action,
     [ValidateSet('folder', 'single')][string]$Exe = 'folder',
     [string]$GameArgs = '',
     [string]$GameDir,
@@ -27,7 +28,8 @@ param(
     [string]$ProfileDir,      # start: the profile folder (default dist\test-profile)
     [string]$UpdateUrl,       # start: self-update test against this release JSON (http allowed); default: updates off
     [string]$Size,           # start: the test window's inside, e.g. 1920x1080 (a virtual monitor size for scaling tests; default 640x480)
-    [string]$Settings        # start: extra settings.ini lines for this run, e.g. "scaling=integer;crt=on" (written into the test profile)
+    [string]$Settings,       # start: extra settings.ini lines for this run, e.g. "scaling=integer;crt=on" (written into the test profile)
+    [string]$Modes = 'sharp hq'   # compare: scaling modes to draw the same frame in
 )
 $ErrorActionPreference = 'Stop'
 # relative paths are relative to the PowerShell location (.NET's own current directory can differ)
@@ -213,6 +215,26 @@ switch ($Action) {
         $img = [Drawing.Image]::FromFile($bmp); $img.Save($out, [Drawing.Imaging.ImageFormat]::Png); $img.Dispose()
         Remove-Item $bmp
         "saved $Out"
+    }
+    'compare' {
+        $gp = Get-GamePid
+        $prefix = [IO.Path]::GetFullPath($Out) -replace '\.png$', ''
+        $list = @($Modes -split '\s+' | Where-Object { $_ })
+        $bmps = foreach ($m in $list) { "$prefix-$m.bmp" }
+        Remove-Item $bmps -ErrorAction SilentlyContinue
+        $req = Join-Path $TestDir "dr-test-$gp.compare"
+        $tmp = "$req.tmp"
+        Set-Content $tmp $(for ($i = 0; $i -lt $list.Count; $i++) { "$($list[$i]) $($bmps[$i])" }) -Encoding ASCII
+        Move-Item $tmp $req -Force
+        for ($i = 0; $i -lt 50 -and (@($bmps | Where-Object { -not (Test-Path $_) }).Count -or (Test-Path $req)); $i++) { Start-Sleep -Milliseconds 100 }
+        Start-Sleep -Milliseconds 200
+        Add-Type -AssemblyName System.Drawing
+        foreach ($b in $bmps) {
+            if (-not (Test-Path $b)) { throw "no picture $b" }
+            $img = [Drawing.Image]::FromFile($b); $img.Save([IO.Path]::ChangeExtension($b, '.png'), [Drawing.Imaging.ImageFormat]::Png); $img.Dispose()
+            Remove-Item $b
+            "saved $([IO.Path]::ChangeExtension($b, '.png'))"
+        }
     }
     'keys' {
         $gp = Get-GamePid
