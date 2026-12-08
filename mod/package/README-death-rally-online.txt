@@ -1,0 +1,29 @@
+Death Rally Online - a mod for Remedy's Death Rally (Windows version, free on Steam)
+
+This zip holds only the mod (our SDL.dll and the installer). It contains no game files:
+get the game itself for free on Steam as "Death Rally (Classic)".
+
+INSTALL
+ 1. Install "Death Rally (Classic)" in Steam (free) and start it once.
+ 2. Unzip this zip anywhere (e.g. your Downloads folder).
+ 3. Double-click install.cmd. It finds the Steam game, renames Remedy's SDL.dll to
+    SDL_remedy.dll and puts the mod's SDL.dll in its place. Nothing else is changed.
+    (Not a Steam copy? Run in PowerShell:
+     powershell -ExecutionPolicy Bypass -File install.ps1 -GameDir "C:\path\to\Death Rally")
+ 4. Start Death Rally as always. The mod version is shown small at the bottom right of the main menu.
+
+WHAT IT DOES (version 0.1)
+ - Settings and saved games go to %USERPROFILE%\Documents\My Games\Death Rally
+   (per PC, not synced by OneDrive). Existing saves in the game folder are still loaded.
+ - Borderless full screen instead of a display mode switch (alt-tab works); sharp on
+   scaled (high-DPI) screens. settings.ini in that folder: display=borderless|fullscreen|window.
+ - Updates itself at game start from the latest release on GitHub
+   (settings.ini: update=off, or a file named no-update in that folder, turns it off).
+ - Multiplayer (LAN and Steam) is the goal of the next versions.
+
+UNINSTALL
+ Double-click uninstall.cmd (puts Remedy's SDL.dll back), or let Steam
+ "Verify integrity of game files".
+
+Source, issues: https://github.com/patatties/death-rally-online
+Death Rally (c) 1996-2009 Remedy Entertainment Ltd. This mod is not made or endorsed by Remedy.

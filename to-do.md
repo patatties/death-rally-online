@@ -1,0 +1,54 @@
+# To do
+
+The single list of open work (see CLAUDE.md). Newest decisions first within each section.
+
+## Waiting for Peter
+
+- [ ] Go for the public repo `patatties/death-rally-online` and the first release v0.1.0
+      (`mod\release.ps1 -Publish`, coordinator). Everything is prepared and tested locally (update test against a
+      fake GitHub passes); nothing is pushed yet.
+- [ ] Steam app ID for multiplayer: Spacewar 480 (recommended) or Death Rally's own 358270 (docs/research.md).
+- [ ] Resolution: sharper scaling first (recommended) or a wider race view (big patch work).
+
+## Phase 1 - one-file game, profile, Windows 11 (done in 0.1.0)
+
+- [x] Research (docs/research.md)
+- [x] Repo, rules (CLAUDE.md, AGENTS.md), whitelist .gitignore, mod\VERSION
+- [x] SDL.dll wrapper: profile redirect (dr.cfg, DR.SG0-7), DPI aware, borderless full screen, settings.ini
+- [x] Version small in the main menu (only the main menu: pixel signature in mod\sdlwrap\menusig.h)
+- [x] DeathRally.exe: launcher + pak, run folder in %TEMP%, stateless (tested: state only in the profile)
+- [x] Self-update: folder install (SDL.dll, at start, background) and DeathRally.exe (launcher, rewrites
+      itself); opt-out settings.ini `update=off` / `no-update` file; tested end to end (mod\test\update-test.ps1)
+- [x] Public mod zip with install.cmd / uninstall.cmd (finds the Steam game) and README
+- [x] Test helper mod\test\dr.ps1: invisible desktop, FMOD no-sound, keys inside the process, in-game screenshots
+- [x] mod\release.ps1: delivers DeathRally.exe to W:\Death Rally; -Publish for the public release
+- [ ] Try the mod on Peter's real Steam install once (visible, with Peter): Steam's launch of dr.exe, the
+      borderless window on his monitor, sound, gamepad
+- [ ] The version is not drawn with the software renderer (`-nogl`): detect the main menu from the surface too
+- [ ] Settings in the game itself (display mode, updates) instead of only settings.ini
+- [ ] Show "update installed, active at next start" in the main menu after a folder-install update
+- [ ] `-nosound` crash of the 2009 port when a key skips the intro: fix it in our DLL (low priority)
+- [ ] Launcher: an icon/version resource; a "DeathRally.exe --version"
+
+## Phase 2 - LAN multiplayer
+
+- [ ] Spike (1-2 days): find the multiplayer code in dr.exe (network/serial setup pages, chat, "netgame",
+      MP error exits at 0x427ff9 / error code 0x45e5e4) and how the IPX layer was stubbed; cross-reference
+      urxp/dRally (`network.c`, `__mp_*.c`) and DreeRally. Outcome: stubs to fill, or logic to rebuild.
+- [ ] Enable "Multiplayer Race"; replace "Network/Serial/Modem" by "LAN" (and later "Steam") in its setup page
+- [ ] IPX emulation over UDP with LAN broadcast discovery (no IP typing); firewall-friendly fixed run path
+- [ ] Desync detector (frame hash exchange) and 2-instance background test (`dr.ps1 -LanPort`)
+- [ ] Late input / input delay for comfort if needed (as GTA2's rollback work)
+
+## Phase 3 - Steam
+
+- [ ] steam_api.dll (Valve's redistributable) loaded by our DLL; Spacewar 480 unless Peter decides otherwise
+- [ ] Packets over ISteamNetworkingMessages (relay), Steam lobbies, invites (join from the friends list)
+- [ ] Lobby browser in the game's network page (fits the original UI)
+- [ ] Steam overlay in the borderless OpenGL window
+
+## Later / ideas
+
+- [ ] Sharper scaling: integer / sharp-bilinear, optional CRT shader, aspect choice
+- [ ] Wider race view (patch the race renderer; big)
+- [ ] Gamepad hot-plug and modern controllers (SDL 1.2.13 only sees pads present at start)

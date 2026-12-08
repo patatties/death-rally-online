@@ -1,0 +1,29 @@
+LIBRARY SDL.dll
+EXPORTS
+    SDL_Init
+    SDL_SetVideoMode
+    SDL_GL_SwapBuffers
+    SDL_UpdateRect
+    SDL_PollEvent
+    SDL_WM_SetCaption
+    SDL_FreeSurface = SDL_remedy.SDL_FreeSurface
+    SDL_LoadBMP_RW = SDL_remedy.SDL_LoadBMP_RW
+    SDL_RWFromFile = SDL_remedy.SDL_RWFromFile
+    SDL_GL_SetAttribute = SDL_remedy.SDL_GL_SetAttribute
+    SDL_ShowCursor = SDL_remedy.SDL_ShowCursor
+    SDL_Delay = SDL_remedy.SDL_Delay
+    SDL_JoystickClose = SDL_remedy.SDL_JoystickClose
+    SDL_EnableKeyRepeat = SDL_remedy.SDL_EnableKeyRepeat
+    SDL_EnableUNICODE = SDL_remedy.SDL_EnableUNICODE
+    SDL_GetVideoInfo = SDL_remedy.SDL_GetVideoInfo
+    SDL_GetTicks = SDL_remedy.SDL_GetTicks
+    SDL_Quit = SDL_remedy.SDL_Quit
+    SDL_NumJoysticks = SDL_remedy.SDL_NumJoysticks
+    SDL_JoystickOpen = SDL_remedy.SDL_JoystickOpen
+    SDL_JoystickNumAxes = SDL_remedy.SDL_JoystickNumAxes
+    SDL_JoystickUpdate = SDL_remedy.SDL_JoystickUpdate
+    SDL_JoystickGetAxis = SDL_remedy.SDL_JoystickGetAxis
+    SDL_JoystickGetButton = SDL_remedy.SDL_JoystickGetButton
+    SDL_SetModuleHandle = SDL_remedy.SDL_SetModuleHandle
+    SDL_GetError = SDL_remedy.SDL_GetError
+    SDL_strlcpy = SDL_remedy.SDL_strlcpy

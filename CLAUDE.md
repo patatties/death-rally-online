@@ -1,0 +1,61 @@
+# Instructions for Claude (Death Rally Online)
+
+Remedy's Death Rally (1996; the free 2009 Windows port, on Steam as "Death Rally (Classic)", app 358270) for
+modern Windows: one portable exe, settings in My Games, and LAN + Steam multiplayer. Remedy's EULA forbids
+redistributing the game: never describe a build containing Remedy's files as freely redistributable.
+The user (Peter) talks to you in Dutch. Answer in Dutch. Code, comments, commits and docs are in English.
+
+**The repo is meant to be PUBLIC** (`patatties/death-rally-online`). Never commit Remedy's game files (dr.exe,
+*.BPA, *.HAF, the bitmaps, SDL_remedy.dll/SDL.dll 1.2.13, fmod.dll, msvcr71.dll), the packed
+`dist\DeathRally.exe`, or personal data (Steam IDs, names from logs or screenshots). The `.gitignore` is a
+whitelist.
+
+## The user's programming rules (2026-12-08, the base of this project)
+
+1. **You are the coordinator.** You do not develop or investigate yourself, except very short, quick things.
+   All bigger work is done by sub-agents (each in its own git worktree when they build or test, e.g.
+   `..\DeathRally-<task>` on a branch from `dev`; you merge, test the whole and publish). You stay available
+   to talk with the user while the sub-agents work.
+2. **The mod's version number is shown small in the game's main menu**, for troubleshooting and testing
+   (bottom right of the main menu; `mod\sdlwrap\overlay.c`).
+3. **Mods and exes kept in public repos update themselves at start** (from the latest GitHub release, with an
+   opt-out: `update=off` in settings.ini or a file `no-update` in the profile).
+4. **A game repacked into one exe is stateless:** its settings and everything stateful go to the user's
+   profile, `%USERPROFILE%\Documents\My Games\Death Rally`, built from `%USERPROFILE%` and NOT from the shell's
+   Documents folder (OneDrive may redirect that and sync it between PCs; Peter wants saves per PC). Create it
+   when missing. The same folder is used by the mod installed into the Steam game.
+5. **Modern LAN and Steam multiplayer,** in an interface that fits how the game always was, but easy for
+   people to play over the internet through Steam. For games that are not on Steam, hard to get there, or not
+   Steam-native: use Spacewar (app ID 480). **Add a lobby browser,** so that if a game takes off, people can
+   easily find running games.
+6. **Test runs that don't involve the user run in the background:** invisible desktop, no sound, never
+   grabbing mouse or keyboard, so the user can keep working on the development machine undisturbed.
+   (Visible test windows only when the user is involved and asks for them.)
+
+## Start of every session
+
+Read [goal.md](goal.md), [to-do.md](to-do.md) and [docs/research.md](docs/research.md), then continue with the
+first open item (through sub-agents).
+
+## Working rules
+
+- **to-do.md is the single list of open work.** Add every new problem or wish; mark finished items; update it
+  in the same commit as the work.
+- **Branches:** work happens on `dev`; `main` gets `dev` for releases.
+- **Two deliverables:**
+  - the public mod: `dist\death-rally-online-<version>.zip` (our SDL.dll + install/uninstall scripts + readme),
+    installed by players into their own Steam game (`install.cmd`); released on GitHub by `mod\release.ps1 -Publish`
+    (coordinator only, raise `mod\VERSION` first);
+  - the private one-file game `dist\DeathRally.exe` (Remedy's files inside): only for Peter, copied to
+    `W:\Death Rally\` by `mod\release.ps1` after every release build. Never on GitHub, never public.
+    Never run or test anything from `W:\` (delivery only) or from the Steam folder (copy it instead).
+- **Build:** `mod\build.ps1` (llvm-mingw: `mod\tools\llvm-mingw`, `$env:LLVM_MINGW`, or
+  `C:\Users\peter\Downloads\FIFA 98\mod\tools\llvm-mingw`; game files read from the Steam install).
+- **Git inside OneDrive:** `git config windows.appendAtomically false`; if git hangs, pin the folder
+  (`attrib +P -U /S /D`).
+- **Tests** with `mod\test\dr.ps1` (background by default: invisible desktop `dr-test`, FMOD no-sound output,
+  scripted keys injected inside the process; `-Visible` only when the user asks; profile `dist\test-profile`,
+  run folder `%TEMP%\DeathRally-test-run`, never the user's own). `dr.ps1 shot` takes a frame from inside the
+  game. `mod\test\update-test.ps1` tests both self-updaters against a local fake GitHub.
+  - Never test while the user plays; the helper only touches processes with a test marker (`dist\test\dr-test-<pid>.run`).
+  - Never use the game's `-nosound` (it crashes when a key skips the intro).

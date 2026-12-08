@@ -1,0 +1,24 @@
+# Whitelist: only our own work goes into git, never Remedy's game files, the one-file DeathRally.exe or builds.
+/*
+!/.gitignore
+!/README.md
+!/CLAUDE.md
+!/AGENTS.md
+!/LICENSE
+!/THIRD-PARTY-NOTICES.md
+!/goal.md
+!/to-do.md
+!/docs/
+!/mod/
+
+/mod/build/
+/mod/tools/llvm-mingw/
+/mod/tools/*.zip
+*.exe
+*.BPA
+*.bpa
+*.HAF
+*.haf
+*.bmp
+*.dll
+*.zip
