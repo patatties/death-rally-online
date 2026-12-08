@@ -7,6 +7,7 @@
 #   - checks that dr.exe is the 2009 Windows version the mod is made for
 #   - renames Remedy's SDL.dll to SDL_remedy.dll and copies our SDL.dll (next to this script) in its place;
 #     ours loads Remedy's one
+#   - copies Valve's steam_api.dll (next to this script) for Steam multiplayer; the game runs without it (LAN only)
 # From then on settings and saved games live in %USERPROFILE%\Documents\My Games\Death Rally (an existing
 # dr.cfg and DR.SG* saves in the game folder are still read until the game saves again), and the mod updates
 # itself from the latest GitHub release at game start (settings.ini there: update=off to stop that).
@@ -57,6 +58,8 @@ if ($Uninstall) {
     if (Test-Path $remedy) {
         if (Test-Ours $sdl) { Remove-Item $sdl -Force }
         Move-Item $remedy $sdl -Force
+        $steamdll = Join-Path $GameDir 'steam_api.dll'   # the game itself has none: ours
+        if (Test-Path $steamdll) { Remove-Item $steamdll -Force -ErrorAction SilentlyContinue }
         Say '  Remedy''s SDL.dll is back'
     } else { Say '  the mod is not installed here' }
     Get-ChildItem $GameDir -Force -Filter '*.dronline-*' -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
@@ -83,6 +86,8 @@ if (Test-Ours $sdl) {
     Say '  Remedy''s SDL.dll is now SDL_remedy.dll'
 }
 Copy-Item $ours $sdl -Force
+$steamdll = Join-Path $here 'steam_api.dll'
+if (Test-Path $steamdll) { Copy-Item $steamdll (Join-Path $GameDir 'steam_api.dll') -Force; Say '  steam_api.dll (Valve, for Steam multiplayer) in place' }
 Say '  SDL.dll (Death Rally Online) in place'
 Get-ChildItem $GameDir -Force -Filter '*.dronline-*' -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Force (Join-Path $env:USERPROFILE 'Documents\My Games\Death Rally') | Out-Null

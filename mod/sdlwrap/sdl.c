@@ -116,6 +116,7 @@ __declspec(dllexport) int __cdecl SDL_PollEvent(SDL_Event *ev)
         /* the test desktop gets no real input anyway; scripted keys only */
         if (ev && test_poll(ev)) return 1;
     }
+    if (ev && lan_inject(ev)) return 1;            /* an accepted Steam invite leaves the network page's menu */
     int r = r_(ev);
     if (r && ev) scale_mouse(ev);
     return r;

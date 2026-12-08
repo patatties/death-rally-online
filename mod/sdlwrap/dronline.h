@@ -92,6 +92,7 @@ int test_poll(SDL_Event *ev);                   /* 1: a scripted key event was p
 
 /* ---- lan.c (setup screens) + net.c (transport): LAN multiplayer, on unless settings.ini multiplayer=off */
 void lan_hook(void);
+int lan_inject(void *sdl_event);                /* a key of ours (an accepted Steam invite), 1: put in *ev */
 
 /* ---- update.c: self-update of a folder install */
 void update_start(void);

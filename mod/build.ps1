@@ -41,7 +41,7 @@ $cflags = '-O2', '-Wall', '-Wextra', '-Wno-unused-parameter', '-Wno-missing-fiel
 # ---- 1. SDL.dll (our wrapper; Remedy's SDL.dll becomes SDL_remedy.dll)
 $sdl = Join-Path $build 'SDL.dll'
 $src = @(Get-ChildItem (Join-Path $mod 'sdlwrap\*.c') | ForEach-Object FullName) + (Join-Path $mod 'common\updcore.c')
-Invoke-CC 'SDL.dll' ($cflags + @('-shared', "-I$(Join-Path $mod 'common')", '-o', $sdl) + $src + @((Join-Path $mod 'sdlwrap\SDL.def'), '-lopengl32', '-lwinhttp', '-lbcrypt', '-lshell32', '-lws2_32'))
+Invoke-CC 'SDL.dll' ($cflags + @('-shared', "-I$(Join-Path $mod 'common')", '-o', $sdl) + $src + @((Join-Path $mod 'sdlwrap\SDL.def'), '-lopengl32', '-lwinhttp', '-lbcrypt', '-lshell32', '-lws2_32', '-lwinmm'))
 Write-Host "built SDL.dll $version"
 
 # ---- 2. the one-file launcher stub
@@ -71,6 +71,9 @@ if ($Fresh -or -not (Test-Path (Join-Path $game 'dr.exe'))) {
     Write-Host "game files copied to $game"
 }
 try { Copy-Item $sdl (Join-Path $game 'SDL.dll') -Force -ErrorAction Stop } catch { Write-Warning "$game\SDL.dll in use (game running?), not updated" }
+# Valve's steam_api.dll (Steamworks SDK redistributable, 32-bit): Steam multiplayer, loaded only when chosen
+$steamdll = Join-Path $mod 'steam\steam_api.dll'
+try { Copy-Item $steamdll (Join-Path $game 'steam_api.dll') -Force -ErrorAction Stop } catch { Write-Warning "$game\steam_api.dll in use, not updated" }
 $nu = Join-Path $game 'no-update'
 if (-not (Test-Path $nu)) { Set-Content $nu 'Built from source: no self-update from GitHub releases (delete this file to allow it).' -Encoding ASCII }
 
@@ -78,7 +81,7 @@ if (-not (Test-Path $nu)) { Set-Content $nu 'Built from source: no self-update f
 $pkg = Join-Path $build 'package'
 Remove-Item -Recurse -Force $pkg -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Force $pkg | Out-Null
-Copy-Item $sdl $pkg
+Copy-Item $sdl, $steamdll $pkg
 Copy-Item (Join-Path $mod 'package\*') $pkg
 Copy-Item (Join-Path $repo 'LICENSE'), (Join-Path $repo 'THIRD-PARTY-NOTICES.md') $pkg
 $zip = Join-Path $dist "death-rally-online-$version.zip"

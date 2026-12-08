@@ -2,7 +2,7 @@
 
 A mod for Remedy's **Death Rally** (1996; the free 2009 Windows version, on Steam as
 [Death Rally (Classic)](https://store.steampowered.com/app/358270/), free) that makes it run well on Windows 11
-and, step by step, brings back multiplayer over LAN and Steam.
+and brings back its multiplayer: over LAN and over the internet through Steam, with a lobby browser.
 
 **This repository and its releases contain no game files.** Get the game for free on Steam.
 
@@ -11,16 +11,18 @@ and, step by step, brings back multiplayer over LAN and Steam.
 1. Install **Death Rally (Classic)** in Steam (free) and start it once.
 2. Download `death-rally-online-<version>.zip` from the
    [latest release](https://github.com/patatties/death-rally-online/releases/latest) and unzip it anywhere.
-3. Double-click **install.cmd**. It finds your Steam game, renames Remedy's `SDL.dll` to `SDL_remedy.dll` and
-   puts the mod's `SDL.dll` in its place. Nothing else is changed.
+3. Double-click **install.cmd**. It finds your Steam game, renames Remedy's `SDL.dll` to `SDL_remedy.dll`,
+   puts the mod's `SDL.dll` in its place and adds Valve's `steam_api.dll` (for Steam multiplayer). Nothing
+   else is changed.
    Not a Steam copy? `powershell -ExecutionPolicy Bypass -File install.ps1 -GameDir "C:\path\to\Death Rally"`
 4. Start Death Rally as always. The mod's version is shown small at the bottom right of the main menu.
 
 To remove it: **uninstall.cmd**, or Steam's "Verify integrity of game files".
 
-## What it does (0.3)
+## What it does (0.4)
 
-- **LAN multiplayer, 2 to 4 players** (see below).
+- **Multiplayer for 2 to 4 players, over LAN or over the internet through Steam** (see below), with a lobby
+  browser of all public Steam games and Steam friend invites.
 - Settings and saved games in `%USERPROFILE%\Documents\My Games\Death Rally` (per PC; the game folder stays
   clean). Existing saves in the game folder are still loaded.
 - Borderless full screen instead of a display mode switch (alt-tab works), sharp on high-DPI screens.
@@ -29,7 +31,6 @@ To remove it: **uninstall.cmd**, or Steam's "Verify integrity of game files".
   while flat areas stay crisp; the classic sharp pixels are one setting away. The window (`-window` or
   Alt+Enter) can be resized freely.
 - Updates itself at game start from the latest release here (`update=off` in settings.ini to stop that).
-- Coming: Steam multiplayer (play over the internet, lobby browser) in the same menu.
 
 ### Settings
 
@@ -46,6 +47,7 @@ To remove it: **uninstall.cmd**, or Steam's "Verify integrity of game files".
 | `update` | `on` (default), `off` |
 | `multiplayer` | `on` (default), `off`: no Multiplayer Race menu |
 | `lan_port` | UDP port for LAN games, default `20480` (the next 7 are used for more copies on one PC) |
+| `steam_appid` | `480` (default, Valve's shared Spacewar app: see below); only change it if you know why |
 
 F12 in a race still switches between the chosen scaling and plain bilinear, as in the original port.
 
@@ -68,7 +70,26 @@ The first time, Windows may ask to let Death Rally through the firewall: allow i
 The game uses UDP port 20480 (up to 20487 for more copies on one PC); `lan_port=` in settings.ini changes
 that, `multiplayer=off` turns the menu off.
 
-## Building
+## Playing over Steam (the internet)
+
+Every player needs the mod, **the same version**, and the **Steam client running** (logged in). No port
+forwarding: all traffic goes through Steam's relay network.
+
+1. Main menu: **Multiplayer Race**, then **Steam Game**. Enter your name (as for LAN) and press Enter. (Greyed
+   out with a reason, e.g. *start Steam first*, when Steam is not running.)
+2. One player hosts: **Initialize A New Game**, set races, money and weapons, then **Initialize Game**. This makes
+   a **public game**: everybody with the same mod version sees it in their list. In the waiting room **F2**
+   opens Steam's invite dialog to invite friends. Press **Enter** to start.
+3. The others: **Join An Existing Game** is the **lobby browser**: every public game of this mod version, worldwide,
+   with the host's name, players (x/4), races, money, weapons, the host's country and an estimated ping. Pick
+   one and press Enter. Games that are already racing are shown greyed.
+4. **Invites:** a friend who has chosen **Steam Game** can accept your invite in the Steam overlay (Shift+Tab)
+   or use **Join game** on you in the Steam friends list: the game takes them straight into your waiting room.
+   (Accept it with Death Rally already on the Multiplayer screen with Steam Game chosen; otherwise Steam tries
+   to start Spacewar.)
+5. The race works as over LAN; with internet latency the other cars are shown where their last update put
+   them (Death Rally sends each car's position every frame). If a player's connection is lost, the others see
+   
 
 Windows, PowerShell, [llvm-mingw](https://github.com/mstorsjo/llvm-mingw) (in `mod\tools\llvm-mingw` or
 `$env:LLVM_MINGW`) and the Steam game installed (its files are read, never changed):
@@ -76,9 +97,12 @@ Windows, PowerShell, [llvm-mingw](https://github.com/mstorsjo/llvm-mingw) (in `m
     .\mod\build.ps1
 
 Tests run in the background (invisible desktop, no sound): `mod\test\dr.ps1`, `mod\test\update-test.ps1`,
-`mod\test\scale-test.ps1`, `mod\test\lan2.ps1` (2-4 copies play a LAN netgame on this PC). How multiplayer works: [docs/netcode.md](docs/netcode.md).
+`mod\test\scale-test.ps1`, `mod\test\lan2.ps1` (2-4 copies play a netgame on this PC, over LAN or with `-Steam`
+over a fake Steam, optionally with lag, jitter and loss), `mod\test\steam-smoke.ps1` (the real Steam client:
+create a lobby, find it, leave). How multiplayer works: [docs/netcode.md](docs/netcode.md).
 See [docs/research.md](docs/research.md) for how the game works and the plan.
 
 Death Rally (c) 1996-2009 Remedy Entertainment Ltd. This project is not made or endorsed by Remedy.
-Mod code: MIT licence (see LICENSE). The `hq` scaling is a port of Hyllian's xBR-lv2 shader (Copyright (C)
+Mod code: MIT licence (see LICENSE). `steam_api.dll` is Valve's Steamworks redistributable, under Valve's
+terms (see THIRD-PARTY-NOTICES.md). The `hq` scaling is a port of Hyllian's xBR-lv2 shader (Copyright (C)
 2011-2016 Hyllian, MIT licence, from the libretro glsl-shaders collection); see `mod\sdlwrap\scale.c`.
