@@ -506,7 +506,7 @@ static BOOL fbo_size(int i, int w, int h)
         return FALSE;
     }
     g_fbo[i].w = w; g_fbo[i].h = h;
-    dr_log("scale: framebuffer %d at %dx%d", i, w, h);
+    dr_dbg("scale: framebuffer %d at %dx%d", i, w, h);
     return TRUE;
 }
 

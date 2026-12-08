@@ -30,8 +30,9 @@ To remove it: **uninstall.cmd**, or Steam's "Verify integrity of game files".
 - Any monitor (16:9, 21:9, 4K, high refresh): the picture is shown at its original 4:3 with black bars. By
   default the pixel art is doubled the way it should look (Scale2x/EPX: still crisp pixels, only the game's own
   colours, staircases filled in by exact rules) and then scaled to the screen; plain sharp pixels are one
-  setting away. The window (`-window` or Alt+Enter) can be resized freely. A settings.ini still holding the old default (scaling=hq from 0.3.1/0.4.0,
-  scaling=sharp from 0.2.x) is moved to the new default once; a value you chose yourself stays.
+  setting away. The window (`-window` or Alt+Enter) can be resized freely. A settings.ini still holding an
+  old default as we wrote it (`scaling=hq` from 0.3.1 to 0.5.0, `scaling=sharp` from 0.2.x) moves to the new
+  default once; a value you chose yourself stays.
 - Updates itself at game start from the latest release here (`update=off` in settings.ini to stop that).
 
 ### Settings

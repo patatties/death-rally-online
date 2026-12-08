@@ -21,7 +21,7 @@ THE SETTINGS WINDOW (version 0.5)
  changed into settings.ini. Untick "Show at every start" to skip it; hold Shift while the game
  starts (or launch option -launcher) to get it back.
 
-WHAT IT DOES (version 0.4)
+WHAT IT DOES (version 0.5)
  - Multiplayer for 2 to 4 players over LAN or over the internet through Steam, with a lobby
    browser and Steam friend invites (see PLAYING OVER LAN / PLAYING OVER STEAM).
  - Settings and saved games go to %USERPROFILE%\Documents\My Games\Death Rally

@@ -55,7 +55,7 @@ The single list of open work (see CLAUDE.md). Newest decisions first within each
       `scaling_menu=`, FBO step above 3.7 Mpx (4K), background test with a real race (mod\test\upscale-test.ps1)
 - [x] Peter judged `hq` (2026-12-09): he hates it - "swooshy", like AI-upscaled nonsense. No smoother
       variants (Super-xBR, ScaleFX) then; hq stays only as an option
-- [x] 0.4.1: `scaling=scale2x` (Scale2x/EPX, Scale3x; exact, only source colours) as the new default; races one
+- [x] 0.5.1: `scaling=scale2x` (Scale2x/EPX, Scale3x; exact, only source colours) as the new default; races one
       2x pass then sharp, menus up to 4x (1440: Scale3x, whole multiples); old default `scaling=hq`/`sharp`
       lines in settings.ini migrate once (`settings_version=2`)
 - [ ] Peter: judge `scale2x` on his monitor; if races should be even plainer, `scaling_race=sharp`; if he

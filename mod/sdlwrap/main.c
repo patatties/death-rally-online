@@ -73,14 +73,14 @@ const char *setting(const char *key, const char *def)
 
 /* settings.ini files written by older versions hold their default scaling as an explicit line. A file without
  * settings_version whose scaling comment is one of our old templates and whose value is still that template's
- * default (0.2.x: sharp, 0.3.1/0.4.0: hq) was never changed there by the player: it gets the new default
+ * default (0.2.x: sharp, 0.3.1 to 0.5.0: hq) was never changed there by the player: it gets the new default
  * (scale2x) and the new comment. Any other value is the player's choice and stays. Either way
  * settings_version=2 is added, so later versions can tell an old default from a choice. */
 static void migrate_settings(const char *path)
 {
     if (setting("settings_version", NULL)) return;
     static const struct { const char *fingerprint, *value; } old[] = {
-        { "# scaling: hq (4:3, a pixel-art upscaler: smooth edges, crisp detail, default),", "hq" },          /* 0.3.1, 0.4.0 */
+        { "# scaling: hq (4:3, a pixel-art upscaler: smooth edges, crisp detail, default),", "hq" },          /* 0.3.1 - 0.5.0 */
         { "# scaling: sharp (4:3, sharp pixels without blur, default), integer (whole multiples only),", "sharp" }, /* 0.2.x */
     };
     const char *cur = setting("scaling", NULL), *was = NULL;
