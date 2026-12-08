@@ -42,18 +42,29 @@ The single list of open work (see CLAUDE.md). Newest decisions first within each
 - [ ] Scaling test in a real race (now the intro's 320x200 frames; same texture path)
 - [ ] A stronger CRT option (mask, curvature) if wanted
 
-## Phase 2 - LAN multiplayer
+## Phase 2 - LAN multiplayer (0.3.0)
 
 - [x] Spike (branch `spike/net`, docs/netcode.md): feasible. Game logic (lobby, chat, race state, results) is in
       dr.exe; the transport became two shared stubs (0x43c720, 0x43c4b0) and the setup UI (network page runner,
-      connect/join/initialize) was cut. Proof: Multiplayer Race enabled, network page open, two background
-      instances exchange chat lines through dr.exe's own message code over UDP (`mod\test\net-spike.ps1`).
-- [ ] Transport: patch all stub call sites, netpages, reliable UDP broadcast, own barrier (dRally ___60b60h)
-- [ ] Rebuild the cut setup UI in our DLL (LAN instead of Network/Serial/Modem, join list, menu 4 settings)
-- [ ] Two-player race end to end; find the per-frame control byte stream; race receive stall patch
-- [ ] Enable "Multiplayer Race"; replace "Network/Serial/Modem" by "LAN" (and later "Steam") in its setup page
-- [ ] IPX emulation over UDP with LAN broadcast discovery (no IP typing); firewall-friendly fixed run path
-- [ ] Desync detector (frame hash exchange) and 2-instance background test (`dr.ps1 -LanPort`)
+      connect/join/initialize) was cut.
+- [x] Transport (`mod\sdlwrap\net.c`): all 31 stub call sites redirected (original bytes verified first),
+      netpages, reliable ordered UDP per peer (seq/ack/resend, back-off for a silent peer), own barrier keyed by
+      sequence number, LAN broadcast discovery, own host/join handshake and netgame start
+- [x] Setup UI rebuilt in our DLL (`mod\sdlwrap\lan.c`): "LAN Game" and "Steam Game (coming)" replace
+      Network/Serial/Modem; host settings (races, money, weapons), waiting room, game list found by broadcast
+- [x] Multiplayer Race on by default (`multiplayer=off` in settings.ini turns it off)
+- [x] 2 to 4 players end to end: shop, underground market, race, results, every race of the netgame, back to the
+      network page; a dropped player gives dr.exe's own "connection lost" and everybody gets back to the page
+- [x] Places from the finish order (remote progress comes in periodic records: a car could arrive finished
+      without its place being updated and the machines disagreed on the winner; the DOS game has the same flaw)
+- [x] Background test `mod\test\lan2.ps1` (2-4 instances on loopback, scripted host/join, races finished by a
+      test-only hook, finish order and standings compared between machines; `-Drop` kills a player mid-race)
+- [ ] Try LAN between two real PCs with Peter (Windows firewall prompt on first host, broadcast on his network)
+- [ ] Two cars crossing the line within a state-record period can still be ordered differently on two machines:
+      let the host decide the finish order (send it at race end) if it shows up in play
+- [ ] Control bytes go out one UDP packet each (~70/s per peer): batch per frame before Steam (relay budget)
+- [ ] A player who leaves between races (not in a race) is reported only by our lobby line; check dr.exe's
+      shop wait loop handles it as well as the race does
 - [ ] Late input / input delay for comfort if needed (as GTA2's rollback work)
 
 ## Phase 3 - Steam

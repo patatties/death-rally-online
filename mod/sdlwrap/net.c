@@ -611,10 +611,11 @@ static void periodic(void)
             Peer *p = &g_peer[i];
             if (i == g_my_slot || !p->tx || p->lost) continue;
             if (now - p->last_rx > LOST_MS) { p->lost = TRUE; dr_log("net: %s silent for %d s: connection lost", p->name, LOST_MS / 1000); continue; }
-            int budget = 64;
+            BOOL quiet = now - p->last_rx > 1000;        /* nothing heard for a second: back off */
+            int budget = quiet ? 8 : 64; DWORD rto = quiet ? 1000 : RTO_MS;
             for (uint32_t s = p->tx_acked + 1; s != p->tx_next && budget; s++) {
                 TxPkt *t = &p->tx[s % TXWIN];
-                if (now - t->sent >= RTO_MS) { tx_send(p, t); g_stat_resend++; budget--; }
+                if (now - t->sent >= rto) { tx_send(p, t); g_stat_resend++; budget--; }
             }
             if (ping) send_ack(p);
         }

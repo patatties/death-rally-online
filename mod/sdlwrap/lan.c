@@ -340,12 +340,13 @@ static void join_game(void)
         if (strcmp(sig, last)) {
             strcpy(last, sig);
             redraw(FALSE);
-            const int x = 80, y = 96;
-            drawBox(x, y, 480, 264, 1);
+            const int x = 40, y = 96;
+            drawBox(x, y, 560, 264, 1);
             text(TRUE, x + 20, y + 14, "Looking for LAN games, press ENTER to join...");
             for (int i = 0; i < 4; i++) {
-                if (i < n) snprintf(line, sizeof line, "%s%d. %s's game  %d/4 players, %d race(s), $%d, weapons %s",
-                                    i == sel ? "> " : "  ", i + 1, g[i].host, g[i].players, g[i].races, g[i].money, g[i].weapons ? "on" : "off");
+                if (i < n) snprintf(line, sizeof line, "%s%d. %s's game  %d/4 players, %d race%s, $%d, weapons %s",
+                                    i == sel ? "> " : "  ", i + 1, g[i].host, g[i].players, g[i].races, g[i].races == 1 ? "" : "s",
+                                    g[i].money, g[i].weapons ? "on" : "off");
                 else snprintf(line, sizeof line, "  %d. -", i + 1);
                 text(i == sel && i < n, x + 20, y + 44 + i * 22, line);
             }

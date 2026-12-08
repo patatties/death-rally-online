@@ -1,10 +1,10 @@
-# Multiplayer in dr.exe: feasibility spike (2026-12-08, branch `spike/net`)
+# Multiplayer in dr.exe: feasibility spike (2026-12-08) and the LAN implementation (0.3.0)
 
 Question: can Death Rally Online give the 2009 Windows port (`dr.exe`, SHA-256 `54FE789F...E58C`) its DOS
 multiplayer back, first over LAN (UDP), later over Steam? Evidence: a full disassembly of dr.exe (llvm-objdump
 from our llvm-mingw toolchain), urxp/dRally (decompiled DOS code: `__mp_*.c`, `network.c`, `netpage.c`,
 `menu___1e888h.c`, `___race___44*.c`) and DreeRally (`multiplayer/multiplayer.c`, Hex-Rays output of the same
-dr.exe functions). Plus a working proof in our SDL.dll (`mod/sdlwrap/net.c`, `mod/test/net-spike.ps1`).
+dr.exe functions). Implemented for LAN in 0.3.0 (section 3).
 
 **Verdict: feasible.** The network *game logic* is still in dr.exe (lobby/chat, message framing, race state
 exchange, results, "connection lost" handling). The port removed two layers: the **transport** (every function
@@ -110,36 +110,55 @@ lag ~RTT/2 behind), but the barrier and the blocking receive loop will stall on 
 transport should be reliable-ordered (Steam: `k_nSteamNetworkingSend_Reliable` or our own resend over UDP),
 and the race receive wait may need a patch (no wait, keep last state) for comfort.
 
-## 3. Proof (works, background test)
+## 3. Implementation (0.3.0, LAN)
 
-`mod/sdlwrap/net.c`, active only with `DR_NETSPIKE=1` or `netspike=1` in settings.ini; every patch site is
-checked against dr.exe's original bytes first:
+The spike's proof became the LAN mode of 0.3.0. Two files in our SDL.dll, the rest is dr.exe's own code:
 
-1. `menuActive[0][1] = 1` and the three re-grey stores write 1: **"Multiplayer Race" is enabled**.
-2. Jump table entry `0x43abd4` -> a thunk that runs our `net_menu()` (draws menu 2 with dr.exe's own
-   `drawMenu 0x41a880`/`presentMenu 0x41a210`, runs it with `runMenu 0x42e0b0`): **the original network page
-   opens** ("Initialize A New Game" / "Join An Existing Game" greyed, as in DOS before connecting).
-3. "Network Connection": allocate the six netpages, open UDP (port 20480 + first free of 8, sending to all 8
-   on loopback and as LAN broadcast, `DRN1 id seq` header against duplicates), patch the two transport stubs
-   the message functions call (`0x41eb74 jmp` -> `net_flush`, `0x41eb90 call` -> `net_poll`), then send a
-   chat line every 0.5 s with **dr.exe's own `0x41ea70`** and receive with **dr.exe's own `0x41eb80`** (with
-   `IS_MULTIPLAYER` set only around the calls). The result is written into the page itself.
+- `mod/sdlwrap/net.c` - the transport. **All 31 transport call sites** (the 109 stub calls include many that
+  only matter for serial/modem) are checked against their original bytes and redirected: message receive/send
+  (`0x41eb74`, `0x41eb90`, `0x42a66f`), the race receive loop's per-player poll (7 sites, `___61518h`), the
+  control byte / race event sends (`0x413c36`, `0x41755d`, `0x4177b4`), the state record and event flushes
+  (`0x415646`, `0x406d1c`), the three barriers (shop -> race racer exchange `0x432ec0`, pre-race address
+  exchange `0x403aa8`, GO `0x40397e`) with their resets and sorts, netgame end (`0x42a41f`, `0x42a430`) and
+  disconnect (`0x4281ec`, `0x43ab3f`). A network thread owns one UDP socket (port 20480 + first free of 8):
+  LAN adverts by broadcast, our own host/join handshake, and per peer a **reliable ordered stream** (sequence
+  numbers, acks, resend after 120 ms, back-off when a peer is silent, "lost" after 10 s). Barriers are keyed by
+  a sequence number (every barrier in dr.exe is phase 1). Routing: race bytes of a peer go to the page whose
+  row in the address table `0x45e080` holds that peer's 10-byte address, which the pre-race exchange fills.
+- `mod/sdlwrap/lan.c` - the cut setup UI, rebuilt with dr.exe's own menu, box, font and chat functions: the
+  network page with **LAN Game** and **Steam Game (coming)** (connect = driver licence, then the lobby chat),
+  **Initialize A New Game** (menu 4: races 1-9, starting money, weapons; then a waiting room, Enter starts),
+  **Join An Existing Game** (games found by broadcast, no IP typing), Abort/Leave. The netgame start sets
+  dr.exe's globals (players, races, tracks, money, weapons, slots), runs the racer exchange and enters the
+  shop; from there everything (shop -> underground market -> race -> results -> next race -> end of netgame)
+  is dr.exe's DOS flow.
 
-`mod/test/net-spike.ps1` starts two background instances (invisible desktop, no sound, own profiles), drives
-both into the network page and runs the exchange:
+Fix on top of the DOS logic: **places from the finish order.** Each machine runs its own car; the others'
+progress arrives in periodic state records and their places are computed locally. A car whose last record
+already says "finished" never gets its place updated, so machines could credit different winners (the test
+found it; the DOS game has the same flaw). On each finish our receive hook gives finished cars places 1..k in
+finish order; dr.exe's place sorting leaves finished cars alone.
+
+Ending: Esc in a netgame race sends 0xfd (the others see "connection lost") and ends that player's netgame;
+a machine that goes silent gives the others dr.exe's "connection lost" after its 700-tick timeout and the
+netgame ends for everybody (as in DOS).
+
+**Test** `mod/test/lan2.ps1`: 2-4 background instances (invisible desktop, no sound, own profiles
+`dist\test-lan1..4`), loopback only (`DR_LAN_LOOPBACK=1`, no firewall prompt), fixed tracks
+(`DR_LAN_TRACKS`), and a test-only hook (`DR_LAN_TEST_FINISH`, needs `DR_TEST=1`) that puts each car on the
+last checkpoint of its last lap a few seconds after GO, slot 0 first. Every machine logs each finish by player
+name, the standings before each race and at the end; the test compares them between machines (desync check).
+`-Drop` kills a player in the first race.
 
 ```
-test-profile:  hello test done: 1 peer(s), sent 16, received 16
-test-profile2: hello test done: 1 peer(s), sent 16, received 15     (first line sent before the peer bound)
-PASS: both instances received chat lines through dr.exe's own message code
+.\mod\test\lan2.ps1 -Players 2 -Races 3      PASS: 2 players, 3 race(s), same finishes and standings
+.\mod\test\lan2.ps1 -Players 4 -Races 2      PASS: 4 players, 2 race(s), same finishes and standings
+.\mod\test\lan2.ps1 -Players 3 -Drop         PASS: the dropped player was reported on 2 machine(s)
 ```
-
-The network page then shows "LAN: 1 peer(s), sent 16, got 15" / "hello 16 from 818a8448". No crash.
-(Screenshots not committed: they contain Remedy's artwork.)
 
 ## 4. Plan and effort (agent-days, rough)
 
-**(a) LAN via UDP - 2 to 3 weeks**
+**(a) LAN via UDP - 2 to 3 weeks** (done in 0.3.0, section 3)
 
 1. Transport (2-3 d): all transport call sites patched to our functions (table of `0x43c720`/`0x43c4b0` sites,
    each mapped to its dRally function), netpages allocated, UDP broadcast + per-sender slot routing
