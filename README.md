@@ -18,13 +18,28 @@ and, step by step, brings back multiplayer over LAN and Steam.
 
 To remove it: **uninstall.cmd**, or Steam's "Verify integrity of game files".
 
-## What it does (0.1)
+## What it does (0.2)
 
 - Settings and saved games in `%USERPROFILE%\Documents\My Games\Death Rally` (per PC; the game folder stays
   clean). Existing saves in the game folder are still loaded.
 - Borderless full screen instead of a display mode switch (alt-tab works), sharp on high-DPI screens.
-  `settings.ini` in that folder: `display=borderless|fullscreen|window`.
+- Any monitor (16:9, 21:9, 4K, high refresh): the picture is shown at its original 4:3 with black bars, sharp
+  and without blur. The window (`-window` or Alt+Enter) can be resized freely.
 - Updates itself at game start from the latest release here (`update=off` in settings.ini to stop that).
+
+### Settings
+
+`settings.ini` in the profile folder above (made at first start; read at start):
+
+| Setting | Values |
+| --- | --- |
+| `display` | `borderless` (default: a window covering the monitor), `fullscreen` (the game's own display mode switch), `window` |
+| `scaling` | `sharp` (default: 4:3, every game pixel a crisp block, edges smoothed by one screen pixel), `integer` (whole multiples only, crispest, smaller), `smooth` (4:3, bilinear, soft), `stretch` (fills the screen, wrong aspect) |
+| `crt` | `off` (default), `on`: light scanlines |
+| `window_size` | `auto` (default: the largest multiple of 640x480 that fits) or e.g. `1280x960`: the window's inside at start |
+| `update` | `on` (default), `off` |
+
+F12 in a race still switches between the chosen scaling and plain bilinear, as in the original port.
 - Coming: LAN and Steam multiplayer through the game's own "Multiplayer Race" menu, with a lobby browser.
 
 ## Building

@@ -5,6 +5,9 @@
  *   dr-test-<pid>.frame  holds a path: the game's own 640x480 frame before scaling (for menu signatures)
  *   dr-test-<pid>.keys   lines "<SDL key sym> <scancode> [<hold ms> [<pause ms>]]": keys handed to the game
  *                        through SDL_PollEvent. The user's real keyboard and mouse are never touched.
+ *   dr-test-<pid>.mouse  lines "<x> <y>": window client points; the log gets them in frame coordinates
+ *                        (scale.c's mapping, as SDL_PollEvent applies it to mouse events)
+ *   dr-test-<pid>.size   "<w>x<h>": the window is resized to that inside size, as a user dragging its edge
  * The request file is deleted when it is done.
  */
 #include "dronline.h"
@@ -13,7 +16,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-static char g_marker[MAX_PATH], g_shot[MAX_PATH], g_frame[MAX_PATH], g_keys[MAX_PATH];
+static char g_marker[MAX_PATH], g_shot[MAX_PATH], g_frame[MAX_PATH], g_keys[MAX_PATH], g_mouse[MAX_PATH], g_size[MAX_PATH];
 static DWORD g_last_check;
 
 static void remove_marker(void) { DeleteFileA(g_marker); }
@@ -74,6 +77,8 @@ void test_init(void)
     snprintf(g_shot, sizeof g_shot, "%s\\dr-test-%lu.shot", dir, pid);
     snprintf(g_frame, sizeof g_frame, "%s\\dr-test-%lu.frame", dir, pid);
     snprintf(g_keys, sizeof g_keys, "%s\\dr-test-%lu.keys", dir, pid);
+    snprintf(g_mouse, sizeof g_mouse, "%s\\dr-test-%lu.mouse", dir, pid);
+    snprintf(g_size, sizeof g_size, "%s\\dr-test-%lu.size", dir, pid);
     FILE *f = fopen(g_marker, "w"); if (f) { fprintf(f, "%lu\n", pid); fclose(f); }
     atexit(remove_marker);
     AddVectoredExceptionHandler(0, on_crash);
@@ -112,6 +117,21 @@ static BOOL poll_requests(char *shot, size_t cap)
         BOOL ok = overlay_save_frame(p);
         dr_log("test: frame -> %s%s", p, ok ? "" : " (no frame yet)");
         DeleteFileA(g_frame);
+    }
+    if (read_request(g_mouse, p, sizeof p)) {
+        for (char *l = strtok(p, "\r\n"); l; l = strtok(NULL, "\r\n")) {
+            int wx, wy, fx = -1, fy = -1;
+            if (sscanf(l, "%d %d", &wx, &wy) == 2) {
+                BOOL ok = scale_window_to_frame(wx, wy, &fx, &fy);
+                dr_log("test: mouse %d,%d -> %d,%d%s", wx, wy, fx, fy, ok ? "" : " (no frame yet)");
+            }
+        }
+        DeleteFileA(g_mouse);
+    }
+    if (read_request(g_size, p, sizeof p)) {
+        int w, h;
+        if (sscanf(p, "%dx%d", &w, &h) == 2) scale_resize_client(w, h);
+        DeleteFileA(g_size);
     }
     return read_request(g_shot, shot, cap);
 }

@@ -77,11 +77,55 @@ Searches found no documented fix collections (PCGamingWiki was not reachable fro
   It already runs at the desktop resolution; the picture is the original 320x200/640x480 one, scaled.
 - Realistic paths to "modern resolutions":
   1. **Better scaling** (cheap, low risk): integer or sharp-bilinear scaling, optional CRT/scanline shader,
-     aspect choice, done in our SDL.dll at the `glTexSubImage2D`/quad step. Recommended first.
-  2. **Seeing more of the track** (a wider race view): the race renderer draws a fixed 320x200 window around
-     the car into a fixed-size buffer with hard-coded sizes. Widening it means patching the race renderer,
-     HUD placement, scroll limits and the buffer allocations inside dr.exe: large reverse-engineering work with
-     a high risk of subtle bugs. Only worth it after multiplayer, with DreeRally's map of dr.exe as a guide.
+     aspect choice, done in our SDL.dll at the `glTexSubImage2D`/quad step. **Done in 0.2.0** (5a below).
+  2. **Seeing more of the track** (a wider race view): see 5b.
+
+### 5a. How the frame reaches the screen (dr.exe, OpenGL path), and our scaler (0.2.0)
+
+- Present function `0x43b580`: converts the 8-bit frame with the palette at `0x45e600` into the RGBA buffer
+  `0x456c1c`; 320x200 frames go into texture 1 (512x256), 640x480 into texture 2 (1024x512, both made with
+  `glTexImage2D` at video-mode setup `0x43b3e0`). Filter: races `GL_NEAREST`, `GL_LINEAR` when the F12 flag
+  `0x456a20` is off; menus always `GL_LINEAR`. Then `glClear` and one quad (window: the whole viewport;
+  fullscreen: a 4:3 part, half sizes in `0x456a38`/`0x456a3c`), then `SDL_GL_SwapBuffers`. `glViewport` is
+  only set at video-mode setup (to the size asked of SDL). Alt+Enter (`0x43bcde`) calls the setup again.
+- Events (`0x43bc77`): only key down/up and quit are read; **the game ignores the mouse entirely**.
+- Aspect: both frames are shown at 4:3, which is authentic (VGA mode 13h stretched 320x200 over a 4:3 CRT:
+  pixels 1.2x taller than wide; 640x480 has square pixels). So no 16:10 option for races.
+- Our scaler (`mod\sdlwrap\scale.c`) watches `glBindTexture`/`glTexImage2D`/`glTexParameteri`/
+  `glTexSubImage2D`, and just before the swap draws the frame again into the real client area: sharp-bilinear
+  (GLSL fragment shader, the "sharp-bilinear-simple" formula: solid texel blocks, a one-pixel blend at block
+  edges), integer, smooth, stretch, optional light scanlines; fallback without shaders: nearest/bilinear.
+  Windows get a resizable frame; a borderless window follows its monitor. Timing is untouched (no extra
+  swap, no swap-interval change). Tested by `mod\test\scale-test.ps1` (see the PR for numbers).
+
+### 5b. A wider race view (more track visible, 16:9): assessment
+
+What the race frame is (from urxp/dRally's decompiled `race_main.c`, `race___4ee9ch.c`, matched against dr.exe):
+- Tracks are big pre-rendered bitmaps (`TRX_IMA`, `TRX_WIDTH` x `TRX_HEIGHT`). Each frame the camera
+  (`race___4ee9ch`: car position + a speed-dependent look-ahead, clamped to `[0, TRX_WIDTH-VIEWPORT_W]`)
+  picks a window, and 200 rows of `VIEWPORT_W` (320, or 256 with the TAB side panel) are copied into a
+  BACKBUFFER with a **row stride of 512 and a 96-pixel left guard band** (`+0x60`) for sprite clipping.
+- Cars, shadows, objects, particles, explosions and the HUD are drawn into that buffer with the 512 stride and
+  320/200 bounds hard-coded (dr.exe has ~50 `0x200`, ~40 `0x140` and ~40 `0xc8` immediates, many of them here).
+- The race's final copy in dr.exe is at `0x404790`: BACKBUFFER pointer `0x464f14` (+0x60, stride 0x200) to the
+  320x200 screen at `0x456bf0` (stride 0x140), width from `0x456aa0`. The port's present then converts exactly
+  320x200 (`0x3e800` bytes of RGBA, loop at `0x43b5d4`) into the 512x256 texture.
+
+What a 16:9 view needs: at 200 lines and the same pixel shape, 16:9 is ~427 pixels wide (16:10 is 384).
+1. A wider screen buffer and present: our DLL can take this over completely (texture 1 is already 512 wide).
+2. The BACKBUFFER: 96 + 427 + right guard > 512, so the stride must grow (e.g. 768) and the buffer be
+   re-allocated; **every** routine that writes into it with the 512 stride or clips at 320 must be found and
+   patched (cars, shadows, smoke, mines, explosions, bullets, HUD, in-race messages, the drug/blur effect).
+   A cheaper first step: 384 wide (16:10) inside the current stride, if the right-side clipping has the slack.
+3. The camera clamp and centre (`VIEWPORT_W`, `VIEWPORT_CENTER_X`), the TAB side-panel width animation.
+4. HUD anchoring (right-aligned elements), the race start/finish overlays.
+5. Gameplay checks that use the screen (on-screen culling of objects/sounds, AI catch-up): must be checked so
+   multiplayer stays deterministic (a wider view must stay purely visual).
+
+Effort and risk: roughly 1-3 weeks of reverse engineering plus patching (code hooks, not just imports), most
+of it finding every hard-coded 320/512/200; a missed one corrupts memory or draws garbage at the edges. It
+also changes what players see in multiplayer (a fairness question if views differ). Recommendation: only
+after multiplayer works, start with a 384-wide (16:10) proof in one track, with DreeRally/dRally as a map.
 
 ## 6. Recommended approach for phases 2-3
 

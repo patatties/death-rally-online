@@ -41,6 +41,9 @@ typedef struct {
 
 #define SDL_KEYDOWN 2
 #define SDL_KEYUP   3
+#define SDL_MOUSEMOTION     4
+#define SDL_MOUSEBUTTONDOWN 5
+#define SDL_MOUSEBUTTONUP   6
 #define SDL_QUIT    12
 
 typedef struct { uint8_t scancode; int sym; int mod; uint16_t unicode; } SDL_keysym;
@@ -69,6 +72,16 @@ void overlay_gl(int win_w, int win_h);          /* before SDL_GL_SwapBuffers */
 void overlay_surface(SDL_Surface *s);           /* before SDL_UpdateRect (software renderer, -nogl) */
 BOOL overlay_save_frame(const char *path);     /* test helper: the raw 640x480 frame */
 extern BOOL g_in_menu;                          /* the last frame was the main menu */
+
+/* ---- scale.c: the frame on the screen at any window size (settings.ini scaling=, crt=, window_size=) */
+void scale_hook(void);                          /* glBindTexture / glTexImage2D / glTexParameteri of dr.exe */
+void scale_frame(int w, int h);                 /* a whole frame was uploaded into the bound texture */
+void scale_video_mode(SDL_Surface *s, uint32_t flags, BOOL borderless);   /* after SDL_SetVideoMode */
+void scale_present(int *cw, int *ch);           /* before SDL_GL_SwapBuffers; the client size */
+BOOL scale_dest(int *x, int *y, int *w, int *h);    /* the frame in the window (GL, from the bottom) */
+BOOL scale_window_to_frame(int wx, int wy, int *fx, int *fy);
+void scale_mouse(SDL_Event *ev);                /* mouse events: window -> frame coordinates */
+void scale_resize_client(int cw, int ch);       /* test helper: resize the window's inside */
 
 /* ---- testmode.c */
 void test_init(void);

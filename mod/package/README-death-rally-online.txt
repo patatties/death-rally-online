@@ -12,11 +12,14 @@ INSTALL
      powershell -ExecutionPolicy Bypass -File install.ps1 -GameDir "C:\path\to\Death Rally")
  4. Start Death Rally as always. The mod version is shown small at the bottom right of the main menu.
 
-WHAT IT DOES (version 0.1)
+WHAT IT DOES (version 0.2)
  - Settings and saved games go to %USERPROFILE%\Documents\My Games\Death Rally
    (per PC, not synced by OneDrive). Existing saves in the game folder are still loaded.
  - Borderless full screen instead of a display mode switch (alt-tab works); sharp on
    scaled (high-DPI) screens. settings.ini in that folder: display=borderless|fullscreen|window.
+ - Any monitor (16:9, 21:9, 4K): the original 4:3 picture with black bars, sharp, no blur.
+   settings.ini: scaling=sharp|integer|smooth|stretch, crt=on|off (light scanlines),
+   window_size=auto or e.g. 1280x960 (the window can also be resized).
  - Updates itself at game start from the latest release on GitHub
    (settings.ini: update=off, or a file named no-update in that folder, turns it off).
  - Multiplayer (LAN and Steam) is the goal of the next versions.

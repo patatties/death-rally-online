@@ -88,4 +88,4 @@ Get-ChildItem $GameDir -Force -Filter '*.dronline-*' -ErrorAction SilentlyContin
 New-Item -ItemType Directory -Force (Join-Path $env:USERPROFILE 'Documents\My Games\Death Rally') | Out-Null
 Say ''
 Say 'Done. Start the game as always (Steam, or dr.exe). The mod version shows small in the main menu.'
-Say "Settings and saves: $env:USERPROFILE\Documents\My Games\Death Rally (settings.ini: display mode, updates)."
+Say "Settings and saves: $env:USERPROFILE\Documents\My Games\Death Rally (settings.ini: display mode, scaling, updates)."
