@@ -72,8 +72,12 @@ if ($Publish) {
         $ErrorActionPreference = 'Stop'
         if (-not $hasOrigin) { git -C $repo remote add origin "https://github.com/$pub.git" }
     }
-    git -C $repo push -u origin main dev
-    if ($LASTEXITCODE -ne 0) { throw 'push failed' }
+    # git writes progress to stderr; under 'Stop' Windows PowerShell turns that into a terminating error
+    $ErrorActionPreference = 'Continue'
+    git -C $repo push -u origin main dev 2>&1 | ForEach-Object { "$_" }
+    $pushed = $LASTEXITCODE -eq 0
+    $ErrorActionPreference = 'Stop'
+    if (-not $pushed) { throw 'push failed' }
     $head = git -C $repo rev-parse HEAD
     git -C $repo merge-base --is-ancestor $head origin/main
     if ($LASTEXITCODE -ne 0) { throw 'Merge dev into main first: the release is tagged on main' }
