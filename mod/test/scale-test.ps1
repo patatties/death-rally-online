@@ -112,7 +112,8 @@ $runs = @(
     @('1920x1080', 'scaling=integer'), @('3840x2160', 'scaling=integer'),
     @('1920x1080', 'scaling=smooth'), @('3840x2160', 'scaling=smooth'),
     @('1920x1080', 'scaling=stretch'), @('2560x1080', 'scaling=stretch'),
-    @('1920x1080', 'scaling=sharp;crt=on'), @('3840x2160', 'scaling=sharp;crt=on')
+    @('1920x1080', 'scaling=sharp;crt=on'), @('3840x2160', 'scaling=sharp;crt=on'),
+    @('1920x1080', 'scaling=hq'), @('3440x1440', 'scaling=hq'), @('3840x2160', 'scaling=hq')
 )
 if ($Quick) { $runs = $runs[0, 5, 7, 9, 11] }
 Invoke-Dr stop | Out-Null

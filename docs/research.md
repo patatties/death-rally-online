@@ -97,6 +97,15 @@ Searches found no documented fix collections (PCGamingWiki was not reachable fro
   edges), integer, smooth, stretch, optional light scanlines; fallback without shaders: nearest/bilinear.
   Windows get a resizable frame; a borderless window follows its monitor. Timing is untouched (no extra
   swap, no swap-interval change). Tested by `mod\test\scale-test.ps1` (see the PR for numbers).
+- 0.2.1: `scaling=hq` (default; `scaling_race=`/`scaling_menu=` per frame size): an edge-directed pixel-art
+  upscaler, a GLSL 1.10 port of Hyllian's xBR-lv2 (MIT; libretro glsl-shaders `xbr/shaders/xbr-lv2.glsl`),
+  evaluated per screen pixel with the edge anti-aliasing width following the real scale. Licences checked:
+  xBRZ (GPL-3) and hqx (LGPL) were not usable in an MIT repo; xBR-lv2, Super-xBR and ScaleFX are MIT. It runs
+  on the RGBA frame after the palette conversion and keeps no history, so palette fades/flashes are fine.
+  Cost ~20x sharp per pixel; above `hq_max_pixels` (3.7 Mpx: 4K/5K) it renders xBR into an FBO at a whole
+  multiple of the frame and finishes with sharp-bilinear. Pixels where no xBR rule can fire exit after 5
+  fetches (exact). Test: `mod\test\upscale-test.ps1` (race + menu, `dr.ps1 compare` draws one game frame in
+  several modes, perf lines from timer queries; `perf_repeat=N` in test runs for a loaded-GPU benchmark).
 
 ### 5b. A wider race view (more track visible, 16:9): assessment
 
