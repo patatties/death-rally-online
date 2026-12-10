@@ -168,7 +168,12 @@ only when the player picks **Steam Game**: single player and LAN never touch Ste
 dispatch, on our own steam thread (as GTA2's `mod/dplay/steam.c`). App id: setting `steam_appid`, default
 **480 (Spacewar)**; `SteamAppId`/`SteamGameId` are forced in the environment, because Steam starts dr.exe as
 358270, which has no lobbies we can use. If Steam is not running, the client is not logged in, or the DLL is
-missing, the menu row reads "Steam Game (<why>)" greyed.
+missing, the menu row reads "Steam Game (no Steam)" or "Steam (start Steam)" greyed (sized to the menu box;
+the full reason goes to the log: `lan: Steam Game greyed: ...`, and `steam: cannot load <path> (error n)`).
+Since 0.5.2 our SDL.dll also carries steam_api.dll inside (`.incbin` in steam.c): when the file next to SDL.dll
+is missing it is written there (else to `%TEMP%\DeathRally-steam-<version>`). Reason: DeathRally.exe builds of
+0.3.x had no steam_api.dll, and their launcher (never replaced by an update) only rewrites files its archive
+already holds, so they never got one; the 0.5.2 launcher adds missing mod files to the exe as well.
 
 **Transport.** Datagrams go through `ISteamNetworkingMessages` (`SendMessageToUser`, flags
 UnreliableNoNagle | AutoRestart; Steam's relay network, no port forwarding; datagrams from players outside

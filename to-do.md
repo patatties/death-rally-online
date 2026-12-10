@@ -104,6 +104,14 @@ The single list of open work (see CLAUDE.md). Newest decisions first within each
       (rich presence `connect`) while on the Steam Game screen
 - [x] Fake Steam backend over UDP for tests (`lan2.ps1 -Steam`, with `-Lag -Jitter -Loss -Invite`) and a real
       Steam smoke test (`mod\test\steam-smoke.ps1`)
+- [x] 0.5.2: "Steam Game (steam_api.dll missing)" on Peter's PC (and the label ran past the screen edge and
+      wrapped to the left): DeathRally.exe of 0.3.x had no steam_api.dll and its launcher only rewrites files its
+      archive has. Now SDL.dll carries steam_api.dll and writes it when missing (next to SDL.dll, else %TEMP%),
+      the launcher adds missing mod files to the exe, short greyed labels sized to the menu box, and all our
+      text (lobby rows, Steam names, chat lines) is ASCII-cleaned and clipped to its box (lan.c fit());
+      update-test.ps1 builds a real 0.3.1 exe and updates it (-Steam: real-Steam smoke with that exe)
+- [ ] Peter: start DeathRally.exe once (it updates itself to 0.5.2+), then check the network page shows
+      "Steam Game" enabled; the log line `steam: steam_api.dll was missing ...: written from SDL.dll` confirms it
 - [ ] Peter: the manual 2-PC Steam test (docs/netcode.md section 3c): lobby browser, race, invite, drop
 - [ ] Steam overlay in the borderless OpenGL window: check on real hardware (Shift+Tab, invite dialog)
 - [ ] An invite accepted while Death Rally is not running (or not on the Steam Game screen) makes Steam start

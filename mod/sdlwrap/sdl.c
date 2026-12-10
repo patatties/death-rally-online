@@ -46,7 +46,7 @@ __declspec(dllexport) int __cdecl SDL_Init(uint32_t flags)
     int r = r_(flags);
     dr_log("SDL_Init(0x%x) = %d", flags, r);
     static BOOL once;
-    if (!once) { once = TRUE; update_start(); }
+    if (!once) { once = TRUE; update_start(); steam_dll_check(); }
     return r;
 }
 

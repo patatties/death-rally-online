@@ -3,20 +3,22 @@
 # The lobby is tagged with version "<mod version>-smoke", so no player's lobby browser shows it. Friends may see
 # this account "playing Spacewar" for a few seconds. The two-account test is manual: docs/netcode.md, section 5.
 # Needs Steam running and logged in, and .\mod\build.ps1 first (dist\DeathRally has steam_api.dll).
-#   .\mod\test\steam-smoke.ps1
+# -SingleExe: run that one-file DeathRally.exe instead (update-test.ps1 -Steam: an exe updated from 0.3.1).
+#   .\mod\test\steam-smoke.ps1 [-SingleExe file]
+param([string]$SingleExe)
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path -Parent (Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path))
 $dr = Join-Path $repo 'mod\test\dr.ps1'
 $profile = Join-Path $repo 'dist\test-steam-smoke'
 if (-not (Get-Process steam -ErrorAction SilentlyContinue)) { 'SKIP: Steam is not running'; exit 0 }
-if (-not (Test-Path (Join-Path $repo 'dist\DeathRally\steam_api.dll'))) { throw 'dist\DeathRally\steam_api.dll missing: run mod\build.ps1' }
+if (-not $SingleExe -and -not (Test-Path (Join-Path $repo 'dist\DeathRally\steam_api.dll'))) { throw 'dist\DeathRally\steam_api.dll missing: run mod\build.ps1' }
 New-Item -ItemType Directory -Force $profile | Out-Null
 $log = Join-Path $profile 'dr-online.log'
 Remove-Item $log -ErrorAction SilentlyContinue
 $env:DR_STEAM_SMOKE = '1'
 $result = $null
 try {
-    $line = & $dr start -ProfileDir $profile
+    $line = if ($SingleExe) { & $dr start -Exe single -SingleExe $SingleExe -ProfileDir $profile } else { & $dr start -ProfileDir $profile }
     if ($line -notmatch 'pid (\d+)') { throw "start failed: $line" }
     $t0 = Get-Date
     while (((Get-Date) - $t0).TotalSeconds -lt 90 -and -not $result) {

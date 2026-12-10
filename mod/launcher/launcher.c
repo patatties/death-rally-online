@@ -362,7 +362,10 @@ static const char *g_mod_files[] = { "SDL.dll", "steam_api.dll" };
 
 /* Rewrites this exe with the kept version's mod files in its archive (written as DeathRally.exe.dronline-new,
  * then swapped in: a running exe can be renamed, this one becomes DeathRally.exe.<pid>.dronline-old, deleted at
- * a later start). The launcher part and Remedy's files are copied as they are. FALSE: this exe is unchanged. */
+ * a later start). The launcher part and Remedy's files are copied as they are. A mod file the archive does not
+ * hold yet (steam_api.dll in an exe of 0.3.x) is added. FALSE: this exe is unchanged.
+ * (Launchers before 0.5.2 only replaced the files they had, so their exes never got steam_api.dll; their
+ * SDL.dll 0.5.2+ writes its own copy into the run folder, mod/sdlwrap/steam.c.) */
 static BOOL rewrite_exe(const char *version)
 {
     uint8_t *repl[N_MOD_FILES] = { 0 }; DWORD repl_size[N_MOD_FILES] = { 0 };
@@ -397,7 +400,14 @@ static BOOL rewrite_exe(const char *version)
         if (!read_at(o_, buf, k_)) { ok = FALSE; break; } PUT(buf, k_); o_ += k_; left_ -= k_; } } while (0)
     ok = buf != NULL;
     COPY(0, first);                                            /* the launcher */
-    pak_entry *ne = malloc(g_ft.count * sizeof *ne);
+    int add[N_MOD_FILES], nadd = 0;                           /* mod files new to the archive */
+    for (int k = 0; k < N_MOD_FILES; k++) {
+        BOOL have = FALSE;
+        for (uint32_t i = 0; i < g_ft.count; i++) if (!_stricmp(g_name[i], g_mod_files[k])) have = TRUE;
+        if (!have && repl[k]) add[nadd++] = k;
+    }
+    uint32_t total = g_ft.count + (uint32_t)nadd;
+    pak_entry *ne = malloc(total * sizeof *ne);
     if (!ne) ok = FALSE;
     for (uint32_t i = 0; ok && i < g_ft.count; i++) {          /* the files, the mod's new */
         ne[i] = g_ent[i];
@@ -407,13 +417,23 @@ static BOOL rewrite_exe(const char *version)
         if (r >= 0 && repl[r]) { PUT(repl[r], repl_size[r]); ne[i].data_size = ne[i].size = repl_size[r]; }
         else COPY(g_ent[i].data_off, g_ent[i].size);
     }
-    for (uint32_t i = 0; ok && i < g_ft.count; i++) {          /* names */
+    for (int a = 0; ok && a < nadd; a++) {                     /* the added files */
+        pak_entry *e = &ne[g_ft.count + a];
+        memset(e, 0, sizeof *e);
+        e->flags = PAK_EXTRACT; e->data_off = pos;
+        e->name_len = (uint16_t)strlen(g_mod_files[add[a]]);
+        e->data_size = e->size = repl_size[add[a]];
+        PUT(repl[add[a]], repl_size[add[a]]);
+        upd_file_log("update: %s added to the exe", g_mod_files[add[a]]);
+    }
+    for (uint32_t i = 0; ok && i < total; i++) {               /* names */
         ne[i].name_off = (uint32_t)pos;
-        PUT(g_name[i], g_ent[i].name_len);
+        if (i < g_ft.count) PUT(g_name[i], g_ent[i].name_len);
+        else PUT(g_mod_files[add[i - g_ft.count]], ne[i].name_len);
     }
     pak_footer ft = g_ft;
-    ft.entries = pos;
-    if (ok) PUT(ne, g_ft.count * sizeof *ne);
+    ft.entries = pos; ft.count = total;
+    if (ok) PUT(ne, total * sizeof *ne);
     if (ok) PUT(&ft, sizeof ft);
     #undef PUT
     #undef COPY
@@ -429,13 +449,13 @@ static BOOL rewrite_exe(const char *version)
             OVERLAPPED ov = { 0 };
             ok = GetFileSizeEx(in, &sz) && (uint64_t)sz.QuadPart == pos;
             uint64_t at = pos - sizeof f2; ov.Offset = (DWORD)at; ov.OffsetHigh = (DWORD)(at >> 32);
-            ok = ok && ReadFile(in, &f2, sizeof f2, &got, &ov) && got == sizeof f2 && !memcmp(f2.magic, PAK_MAGIC, 8) && f2.count == g_ft.count;
+            ok = ok && ReadFile(in, &f2, sizeof f2, &got, &ov) && got == sizeof f2 && !memcmp(f2.magic, PAK_MAGIC, 8) && f2.count == total;
             pak_entry *e2 = ok ? malloc(f2.count * sizeof *e2) : NULL;
             ov.Offset = (DWORD)f2.entries; ov.OffsetHigh = (DWORD)(f2.entries >> 32);
             ok = ok && e2 && ReadFile(in, e2, f2.count * sizeof *e2, &got, &ov) && got == f2.count * sizeof *e2;
             for (uint32_t i = 0; ok && i < f2.count; i++) {
-                if (e2[i].data_off + e2[i].size > f2.entries || e2[i].name_len != g_ent[i].name_len) ok = FALSE;
-                else if (!_stricmp(g_name[i], "SDL.dll")) {
+                if (e2[i].data_off + e2[i].size > f2.entries || (i < g_ft.count && e2[i].name_len != g_ent[i].name_len)) ok = FALSE;
+                else if (i < g_ft.count && !_stricmp(g_name[i], "SDL.dll")) {
                     uint8_t *d = malloc(e2[i].size ? e2[i].size : 1);
                     ov.Offset = (DWORD)e2[i].data_off; ov.OffsetHigh = (DWORD)(e2[i].data_off >> 32);
                     ok = d && ReadFile(in, d, e2[i].size, &got, &ov) && got == e2[i].size && upd_dll_bytes_ok(d, e2[i].size, version);
