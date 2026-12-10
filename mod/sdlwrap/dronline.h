@@ -117,4 +117,5 @@ int lan_inject(void *sdl_event);                /* a key of ours (an accepted St
 
 /* ---- update.c: self-update of a folder install */
 void update_start(void);
+void steam_dll_check(void);
 #endif

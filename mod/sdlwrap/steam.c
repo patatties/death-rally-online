@@ -166,15 +166,78 @@ static void __cdecl steamnet_debug(int level, const char *msg)
     else dr_dbg("steamnet[%d]: %s", level, msg);   /* debug: all of them */
 }
 
+/* Valve's steam_api.dll is also inside our SDL.dll (mod/steam/steam_api.dll, built in with .incbin). Why: the
+ * one-file DeathRally.exe of 0.3.x and older had no steam_api.dll, and its launcher (which an update never
+ * replaces) only rewrites the files its archive already holds, so such an exe updated to 0.4+ never got one;
+ * a folder install may also have lost it. When the file next to our SDL.dll is missing (or unusable), this copy
+ * is written there, or, where that folder is not writable, to %TEMP%\DeathRally-steam-<version>. */
+__asm__(".section .rdata,\"dr\"\n.balign 16\n.globl _steam_dll_blob\n_steam_dll_blob:\n.incbin \"steam_api.dll\"\n"
+        ".globl _steam_dll_blob_end\n_steam_dll_blob_end:\n.text\n");
+extern const unsigned char steam_dll_blob[], steam_dll_blob_end[];
+
+static BOOL write_blob(const char *path)
+{
+    char tmp[MAX_PATH];
+    snprintf(tmp, sizeof tmp, "%s.%lu.tmp", path, GetCurrentProcessId());
+    HANDLE h = CreateFileA(tmp, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h == INVALID_HANDLE_VALUE) return FALSE;
+    DWORD n = (DWORD)(steam_dll_blob_end - steam_dll_blob), w = 0;
+    BOOL ok = WriteFile(h, steam_dll_blob, n, &w, NULL) && w == n;
+    DWORD err = GetLastError();
+    CloseHandle(h);
+    if (ok && !MoveFileExA(tmp, path, MOVEFILE_REPLACE_EXISTING)) { ok = FALSE; err = GetLastError(); }
+    if (!ok) { DeleteFileA(tmp); SetLastError(err); }
+    return ok;
+}
+
+static HMODULE try_load(const char *path)
+{
+    HMODULE m = LoadLibraryExA(path, NULL, LOAD_WITH_ALTERED_SEARCH_PATH);
+    if (!m) { dr_log("steam: cannot load %s (error %lu)", path, GetLastError()); return NULL; }
+    if (!GetProcAddress(m, "SteamAPI_InitFlat") || !GetProcAddress(m, "SteamAPI_IsSteamRunning")) {
+        dr_log("steam: %s is too old (no SteamAPI_InitFlat)", path);
+        FreeLibrary(m);
+        return NULL;
+    }
+    return m;
+}
+
 static BOOL load_dll(void)
 {
+    static BOOL failed;
     if (st.dll) return TRUE;
+    if (failed) return FALSE;                          /* logged once; the network page asks every redraw */
     char path[MAX_PATH];
     snprintf(path, sizeof path, "%s\\steam_api.dll", g_game_dir);
-    st.dll = LoadLibraryExA(path, NULL, LOAD_WITH_ALTERED_SEARCH_PATH);
-    if (!st.dll) return FALSE;
+    if (GetFileAttributesA(path) == INVALID_FILE_ATTRIBUTES) {
+        if (write_blob(path)) dr_log("steam: steam_api.dll was missing in %s: written from SDL.dll", g_game_dir);
+        else dr_log("steam: steam_api.dll is missing in %s and cannot be written there (error %lu)", g_game_dir, GetLastError());
+    }
+    st.dll = try_load(path);
+    if (!st.dll) {                                     /* not writable there, or a damaged / old file */
+        char dir[MAX_PATH] = "";
+        GetTempPathA(sizeof dir, dir);
+        size_t n = strlen(dir);
+        snprintf(dir + n, sizeof dir - n, "DeathRally-steam-%s", DR_VERSION);
+        CreateDirectoryA(dir, NULL);
+        snprintf(path, sizeof path, "%s\\steam_api.dll", dir);
+        if (GetFileAttributesA(path) != INVALID_FILE_ATTRIBUTES || write_blob(path)) st.dll = try_load(path);
+        else dr_log("steam: cannot write %s (error %lu)", path, GetLastError());
+        if (st.dll) dr_log("steam: using %s", path);
+    }
+    if (!st.dll) { failed = TRUE; return FALSE; }
     st.IsRunning = (void *)GetProcAddress(st.dll, "SteamAPI_IsSteamRunning");
     return TRUE;
+}
+
+/* at start: puts steam_api.dll next to our SDL.dll when it is missing (without loading it) */
+void steam_dll_check(void)
+{
+    char path[MAX_PATH];
+    snprintf(path, sizeof path, "%s\\steam_api.dll", g_game_dir);
+    if (GetFileAttributesA(path) != INVALID_FILE_ATTRIBUTES) return;
+    if (write_blob(path)) dr_log("steam: steam_api.dll was missing in %s: written from SDL.dll", g_game_dir);
+    else dr_log("steam: steam_api.dll is missing in %s and cannot be written there (error %lu)", g_game_dir, GetLastError());
 }
 
 static const char *ld(void *ctx, const char *key)     /* lobby data of a listed lobby */

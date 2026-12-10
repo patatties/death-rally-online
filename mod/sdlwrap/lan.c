@@ -30,11 +30,14 @@ static BOOL connected(void) { return IS_MULTIPLAYER && CONNECTION_TYPE == 2; }
 
 /* ---------------------------------------------------------------- drawing helpers */
 
+static void chat_fit(void);
+
 static void chat_bar(void)
 {
     clearRect(0, 0x173, 0x27f, 0x6d);
     drawText(FONT_GREY, PROPS_SMALL, "press   to enter chat mode", 0x390a3);
     drawText(FONT_WHITE, PROPS_SMALL, "F1", 0x390d9);
+    chat_fit();
     drawChat();
 }
 
@@ -54,9 +57,10 @@ static void chat_push(const char *s, int colour)
     memmove(CHAT_COLOURS, CHAT_COLOURS + 1, 21);
     snprintf(CHAT_LINES + 21 * 150, 150, "%s", s);
     CHAT_COLOURS[21] = (uint8_t)colour;
+    chat_fit();
 }
 
-static void chat_show(void) { drawChat(); presentBottom(); }
+static void chat_show(void) { chat_fit(); drawChat(); presentBottom(); }
 
 static void say(const char *line, int type)       /* a chat line here and to everybody (game message) */
 {
@@ -66,16 +70,75 @@ static void say(const char *line, int type)       /* a chat line here and to eve
     sendMessage(buf, (int)strlen(buf) + 1, type);
 }
 
-static void text(BOOL white, int x, int y, const char *s) { drawText(white ? FONT_WHITE : FONT_GREY, PROPS_SMALL, s, AT(x, y)); }
+/* dr.exe's drawText has no limits: glyph = char - 32 (a char outside the font reads past it), and it draws
+ * each glyph's whole cell at y * 640 + x, so a line wider than the screen goes on at the left of the next
+ * row. Everything of ours goes through fit(): printable ASCII only (one '?' per UTF-8 character, e.g. Steam
+ * names), cut with ".." at the box's right edge (ink: the advances) or before a glyph cell would pass the
+ * screen's edge. props: [cell width, height, advance of ' ' .. '~'] */
+static int advance(const uint8_t *props, char c) { return (unsigned char)c == 0xfa ? 1 : props[2 + (unsigned char)c - 32]; }   /* 0xfa: dr.exe's 1-pixel space */
+
+static void fit(char *out, size_t cap, const char *in, const void *props_, int x, int right)
+{
+    const uint8_t *props = props_;
+    size_t n = 0;
+    for (const unsigned char *s = (const unsigned char *)in; *s && n + 1 < cap; s++) {
+        if ((*s & 0xc0) == 0x80) continue;                 /* UTF-8 continuation: its lead byte gave the '?' */
+        out[n++] = (*s >= 32 && *s <= 126) || *s == 0xfa ? (char)*s : '?';
+    }
+    out[n] = 0;
+    int maxw = right - x, cellw = 640 - x - props[0];       /* ink up to right; every glyph cell on the row */
+    #define FITS(w, c) ((w) + advance(props, c) <= maxw && (w) <= cellw)
+    int w = 0; size_t i = 0;
+    for (; out[i]; i++) {
+        if (!FITS(w, out[i])) break;
+        w += advance(props, out[i]);
+    }
+    if (!out[i]) return;
+    int dot = advance(props, '.');                          /* cut: room for ".." */
+    while (i > 0 && !FITS(w + dot, '.')) w -= advance(props, out[--i]);
+    #undef FITS
+    while (i > 0 && out[i - 1] == ' ') i--;
+    if (i && i + 3 <= cap) { out[i++] = '.'; out[i++] = '.'; }
+    out[i] = 0;
+}
+
+static int text_width(const void *props, const char *s) { int w = 0; for (; *s; s++) w += advance(props, *s); return w; }
+
+static int g_right = 632;                                  /* right edge for text(): the box being drawn */
+static void box(int x, int y, int w, int h) { drawBox(x, y, w, h, 1); g_right = x + w - 6; }
+
+/* the chat lines (ours, and those the game took from the network) as drawChat draws them: x = 12 */
+static void chat_fit(void)
+{
+    for (int i = 0; i < 22; i++) {
+        char buf[150];
+        fit(buf, sizeof buf, CHAT_LINES + i * 150, PROPS_SMALL, 12, 632);
+        memcpy(CHAT_LINES + i * 150, buf, strlen(buf) + 1);
+    }
+}
+
+static void text(BOOL white, int x, int y, const char *s)
+{
+    char buf[160];
+    fit(buf, sizeof buf, s, PROPS_SMALL, x, g_right);
+    drawText(white ? FONT_WHITE : FONT_GREY, PROPS_SMALL, buf, AT(x, y));
+}
+
+static void big_text(const char *s, int x, int y, int right)
+{
+    char buf[100];
+    fit(buf, sizeof buf, s, PROPS_BIG, x, right);
+    drawText(FONT_BIG, PROPS_BIG, buf, AT(x, y));
+}
 
 static void flush_keys(void) { while (getScanCode()) {} while (getAscii()) {} }
 
 static void message_box(const char *l1, const char *l2)
 {
     redraw(FALSE);
-    drawBox(0x46, 0xc6, 0x1e2, 0x58, 1);
-    drawText(FONT_BIG, PROPS_BIG, l1, AT(81, 208));
-    if (l2) drawText(FONT_BIG, PROPS_BIG, l2, AT(81, 240));
+    box(0x46, 0xc6, 0x1e2, 0x58);
+    big_text(l1, 81, 208, g_right);
+    if (l2) big_text(l2, 81, 240, g_right);
     presentScreen();
     flush_keys();
     DWORD t0 = GetTickCount();
@@ -115,7 +178,18 @@ static void labels(void)
     strcpy(MENU_TEXT(2, 1), ingame ? "Abort Current Game" : "Join An Existing Game");
     strcpy(MENU_TEXT(2, 2), conn && net_mode() == NET_LAN ? "Leave LAN" : "LAN Game");
     if (conn && net_mode() == NET_STEAM) strcpy(MENU_TEXT(2, 3), "Leave Steam");
-    else if (why) snprintf(MENU_TEXT(2, 3), 50, "Steam Game (%s)", why);
+    else if (why) {
+        /* greyed, with a short reason that fits the menu like the other rows (dr.exe's menu does not clip) */
+        const char *r = strstr(why, "start Steam") ? "start Steam" : "no Steam";
+        int maxw = MENU_W(2) - 32 - 6;                 /* drawMenu: text at x + 32; the box's edge */
+        char l[50];
+        snprintf(l, sizeof l, "Steam Game (%s)", r);
+        if (text_width(PROPS_BIG, l) > maxw) snprintf(l, sizeof l, "Steam (%s)", r);
+        if (text_width(PROPS_BIG, l) > maxw) snprintf(l, sizeof l, "Steam Game");
+        strcpy(MENU_TEXT(2, 3), l);
+        static char said[64];
+        if (strcmp(said, why)) { snprintf(said, sizeof said, "%s", why); dr_log("lan: Steam Game greyed: %s", why); }
+    }
     else strcpy(MENU_TEXT(2, 3), "Steam Game");
     for (int i = 4; i < 7; i++) MENU_TEXT(2, i)[0] = 0;
     strcpy(MENU_TEXT(2, 7), "Previous Menu");
@@ -147,8 +221,8 @@ static BOOL lan_connect(int mode)
     net_lobby(TRUE);
     IS_MULTIPLAYER = 1; CONNECTION_TYPE = 2; NET_CHANNEL = 0;
     redraw(FALSE);
-    drawBox(0x4b, 0xc6, 0x1ae, 0x38, 1);
-    drawText(FONT_BIG, PROPS_BIG, "Connection established!", AT(86, 208));
+    box(0x4b, 0xc6, 0x1ae, 0x38);
+    big_text("Connection established!", 86, 208, g_right);
     presentScreen();
     chat_push("", 0);
     char buf[128] = "";
@@ -272,7 +346,7 @@ static BOOL host_wait(NetSettings *s)
             last = n;
             redraw(FALSE);
             const int x = 100, y = 104;
-            drawBox(x, y, 440, 256, 1);
+            box(x, y, 440, 256);
             snprintf(line, sizeof line, "%s's game%s", RACERS[DRIVER_ID].name, steam ? " (public Steam game)" : ""); text(TRUE, x + 20, y + 16, line);
             snprintf(line, sizeof line, "%d race(s), money $%d, weapons %s", s->races, s->money, s->weapons ? "on" : "off");
             text(FALSE, x + 20, y + 36, line);
@@ -284,7 +358,7 @@ static BOOL host_wait(NetSettings *s)
             text(TRUE, x + 20, y + 160, "Press ENTER when all players have arrived");
             text(TRUE, x + 20, y + 176, "or press ESC to close your game.");
             if (steam) text(TRUE, x + 20, y + 192, "Press F2 to invite Steam friends.");
-            text(FALSE, x + 20, y + 216, n >= 2 ? "Ready to start." : steam ? "Waiting for players (lobby browser, invites)..." : "Waiting for players on the LAN...");
+            text(FALSE, x + 20, y + 216, n >= 2 ? "Ready to start." : steam ? "Waiting for players (browser, invites)..." : "Waiting for players on the LAN...");
             presentScreen();
             dr_log("lan: waiting room: %d player(s)", n);
         }
@@ -350,7 +424,7 @@ static BOOL join_wait(const NetGame *g)
         if (st == NJ_STARTED) break;
         if (st == NJ_CLOSED || (st == NJ_ASKING && GetTickCount() - t0 > ask)) {
             net_join_leave();
-            message_box(st == NJ_ASKING ? "No answer from the host." : "The game was closed or is full.", "Press any key to continue.");
+            message_box(st == NJ_ASKING ? "No answer from the host." : "Game closed or full.", "Press any key to continue.");
             return FALSE;
         }
         int n = net_members(m);
@@ -360,7 +434,7 @@ static BOOL join_wait(const NetGame *g)
             last = sig;
             redraw(FALSE);
             const int x = 100, y = 104;
-            drawBox(x, y, 440, 256, 1);
+            box(x, y, 440, 256);
             snprintf(line, sizeof line, "%s's game%s", n ? m[0].name : host_of(g), g->addr.kind == NET_STEAM ? " (Steam)" : ""); text(TRUE, x + 20, y + 16, line);
             if (s->races) snprintf(line, sizeof line, "%d race(s), money $%d, weapons %s", s->races, s->money, s->weapons ? "on" : "off");
             else snprintf(line, sizeof line, "connecting...");
@@ -382,21 +456,34 @@ static BOOL join_wait(const NetGame *g)
     return TRUE;
 }
 
-static void game_line(char *line, size_t cap, const NetGame *g, int i, BOOL sel, BOOL steam)
+/* one row of the game list, in columns (x = the box's left edge, inside 580 wide): each column is clipped on
+ * its own, so a long host name or a high ping never pushes the rest out of the box */
+static void col(BOOL white, int x, int y, int right, const char *s)
 {
-    if (!steam) {
-        snprintf(line, cap, "%s%d. %s's game  %d/4 players, %d race%s, $%d, weapons %s", sel ? "> " : "  ", i + 1, g->host,
-                 g->players, g->races, g->races == 1 ? "" : "s", g->money, g->weapons ? "on" : "off");
-        return;
-    }
+    int keep = g_right;
+    if (right < g_right) g_right = right;
+    text(white, x, y, s);
+    g_right = keep;
+}
+
+static void game_row(int x, int y, const NetGame *g, int i, BOOL sel, BOOL steam, BOOL white)
+{
+    char s[64];
+    snprintf(s, sizeof s, "%s%d.", sel ? "> " : "  ", i + 1);
+    col(white, x + 20, y, x + 54, s);
+    col(white, x + 56, y, x + 168, host_of(g));
     char where[24] = "";
-    if (g->cc[0] && g->ping >= 0) snprintf(where, sizeof where, "%s %d ms", g->cc, g->ping);
+    if (g->invite) snprintf(where, sizeof where, "(invite)");
+    else if (g->cc[0] && g->ping >= 0) snprintf(where, sizeof where, "%s %d ms", g->cc, g->ping);
     else if (g->ping >= 0) snprintf(where, sizeof where, "%d ms", g->ping);
     else if (g->cc[0]) snprintf(where, sizeof where, "%s", g->cc);
-    if (g->invite && !g->races) snprintf(line, cap, "%s%d. %s's game  (invite)", sel ? "> " : "  ", i + 1, host_of(g));
-    else if (g->racing) snprintf(line, cap, "%s%d. %s's game  racing, %d players  %s", sel ? "> " : "  ", i + 1, host_of(g), g->players, where);
-    else snprintf(line, cap, "%s%d. %s%s's game  %d/4  %d race%s  $%d  weapons %s  %s", sel ? "> " : "  ", i + 1, g->invite ? "(invite) " : "",
-                  host_of(g), g->players, g->races, g->races == 1 ? "" : "s", g->money, g->weapons ? "on" : "off", where);
+    if (steam) col(white, x + 482, y, x + 574, where);
+    if (g->invite && !g->races) return;
+    if (g->racing) { snprintf(s, sizeof s, "racing, %d players", g->players); col(white, x + 174, y, x + 476, s); return; }
+    snprintf(s, sizeof s, "%d/4", g->players);                         col(white, x + 174, y, x + 210, s);
+    snprintf(s, sizeof s, "%d race%s", g->races, g->races == 1 ? "" : "s"); col(white, x + 212, y, x + 284, s);
+    snprintf(s, sizeof s, "$%d", g->money);                            col(white, x + 288, y, x + 362, s);
+    col(white, x + 366, y, x + 478, g->weapons ? "weapons on" : "weapons off");
 }
 
 /* LAN: the games found by broadcast. Steam: the lobby browser (public games of this mod version, an accepted
@@ -432,15 +519,15 @@ static void join_game(BOOL auto_invite)
             strcpy(last, sig);
             redraw(FALSE);
             const int x = 30, y = 96;
-            drawBox(x, y, 580, 264, 1);
+            box(x, y, 580, 264);
             if (steam) snprintf(line, sizeof line, "Public Steam games (version %s), press ENTER to join...", DR_VERSION);
             else snprintf(line, sizeof line, "Looking for LAN games, press ENTER to join...");
             text(TRUE, x + 20, y + 14, line);
             for (int r = 0; r < rows; r++) {
                 int i = top + r;
-                if (i < n) game_line(line, sizeof line, &g[i], i, i == sel, steam);
-                else snprintf(line, sizeof line, "  %d. -", i + 1);
-                text(i == sel && i < n && !g[i].racing, x + 20, y + 40 + r * (steam ? 20 : 22), line);
+                int ry = y + 40 + r * (steam ? 20 : 22);
+                if (i < n) game_row(x, ry, &g[i], i, i == sel, steam, i == sel && !g[i].racing);
+                else { snprintf(line, sizeof line, "  %d. -", i + 1); text(FALSE, x + 20, ry, line); }
             }
             if (steam && !n) {
                 text(FALSE, x + 20, y + 186, "No games yet: host one with Initialize A New Game,");
@@ -471,9 +558,9 @@ static void join_game(BOOL auto_invite)
 static void abort_game(void)
 {
     redraw(FALSE);
-    drawBox(0xaa, 0xdc, 0x12c, 0x50, 1);
-    drawText(FONT_BIG, PROPS_BIG, "Abort current game?", AT(0xb4, 0xe8));
-    drawText(FONT_GREY, PROPS_SMALL, "ENTER aborts, ESC cancels.", AT(0xb4, 0x10e));
+    box(0xaa, 0xdc, 0x17c, 0x50);                      /* wide enough for the big line */
+    big_text("Abort current game?", 0xb4, 0xe8, g_right);
+    text(FALSE, 0xb4, 0x10e, "ENTER aborts, ESC cancels.");
     presentScreen();
     flush_keys();
     int k;

@@ -10,6 +10,7 @@
 #define MENU_ACTIVE(m, i) (((uint8_t *)0x4457f0)[(m) * 9 + (i)])   /* item enabled flags [9][9] */
 #define MENU_TEXT(m, i)   ((char *)0x446368 + ((m) * 9 + (i)) * 50)  /* item strings [9][9][50] */
 #define MENU_ROW(m)       (*(int *)(0x4456f0 + (m) * 0x1c + 0x18))   /* selected row of menu m */
+#define MENU_W(m)         (*(int *)(0x4456f0 + (m) * 0x1c + 0x10))   /* box width of menu m (rows, x, y, row height, w, h) */
 #define MENU_DRAWN        (*(int *)0x456b9c)                        /* dRally ___196a84h: "leave the menus" */
 #define SCREEN_PTR        (*(uint8_t **)0x45f038)                  /* 640x480 8-bit frame being drawn */
 #define BACKGROUND_PTR    (*(uint8_t **)0x461eac)                  /* the menu background */

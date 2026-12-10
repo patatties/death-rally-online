@@ -50,7 +50,8 @@ Set-Content (Join-Path $build 'scalemodes.h') @(
     "#define SCALE_MODE_NAMES $($m1.Groups[1].Value.Trim())",
     "#define SCALE_MODE_DEFAULT $($m2.Groups[1].Value)") -Encoding ASCII
 $src = @(Get-ChildItem (Join-Path $mod 'sdlwrap\*.c') | ForEach-Object FullName) + (Join-Path $mod 'common\updcore.c')
-Invoke-CC 'SDL.dll' ($cflags + @('-shared', "-I$(Join-Path $mod 'common')", "-I$build", '-o', $sdl) + $src + @((Join-Path $mod 'sdlwrap\SDL.def'), '-lopengl32', '-lwinhttp', '-lbcrypt', '-lshell32', '-lws2_32', '-lwinmm', '-lgdi32', '-lole32', '-luuid', '-lcomctl32'))
+# -I mod\steam: steam.c builds Valve's steam_api.dll into SDL.dll (.incbin), written out when the file is missing
+Invoke-CC 'SDL.dll' ($cflags + @('-shared', "-I$(Join-Path $mod 'common')", "-I$(Join-Path $mod 'steam')", "-I$build", '-o', $sdl) + $src + @((Join-Path $mod 'sdlwrap\SDL.def'), '-lopengl32', '-lwinhttp', '-lbcrypt', '-lshell32', '-lws2_32', '-lwinmm', '-lgdi32', '-lole32', '-luuid', '-lcomctl32'))
 Write-Host "built SDL.dll $version"
 
 # ---- 2. the one-file launcher stub
