@@ -2,6 +2,11 @@
 
 The single list of open work (see CLAUDE.md). Newest decisions first within each section.
 
+## From the tracker (patatties/gamesdev-tracker, label deathrally)
+
+- [x] #4 (0.6.0) TwoFly: +connect <ip>[:port], +connect_lobby <id> at start, -host lan|steam with options (-name,
+      -races, -money, -weapons, -tracks, -who, -password), --update-only with exit codes 0/1/2; document in README
+
 ## Waiting for Peter
 
 - [ ] Go for the public repo `patatties/death-rally-online` and the first release v0.1.0
@@ -114,7 +119,7 @@ The single list of open work (see CLAUDE.md). Newest decisions first within each
       "Steam Game" enabled; the log line `steam: steam_api.dll was missing ...: written from SDL.dll` confirms it
 - [ ] Peter: the manual 2-PC Steam test (docs/netcode.md section 3c): lobby browser, race, invite, drop
 - [ ] Steam overlay in the borderless OpenGL window: check on real hardware (Shift+Tab, invite dialog)
-- [ ] An invite accepted while Death Rally is not running (or not on the Steam Game screen) makes Steam start
+- [x] (0.6.0: `+connect_lobby <id>` on the command line joins the lobby) An invite accepted while Death Rally is not running (or not on the Steam Game screen) makes Steam start
       Spacewar: handle `+connect_lobby` on the command line / keep the invite until Steam Game is chosen
 - [ ] Remote cars over the internet move in steps when records are late: interpolate between state records if
       Peter's test shows it

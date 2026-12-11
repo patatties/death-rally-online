@@ -53,6 +53,45 @@ $job = Start-Job -ArgumentList "$work\www", $Port -ScriptBlock {
     }
 }
 Start-Sleep 2
+
+# --update-only runs to its end without a window: started on the invisible test desktop all the same, waited for
+Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+using System.Text;
+public static class DrUpd {
+    [DllImport("user32", SetLastError=true, CharSet=CharSet.Unicode)] static extern IntPtr CreateDesktopW(string name, IntPtr dev, IntPtr mode, int flags, uint access, IntPtr sa);
+    [StructLayout(LayoutKind.Sequential, CharSet=CharSet.Unicode)] struct STARTUPINFO {
+        public int cb; public string reserved, desktop, title; public int x, y, w, h, xc, yc, fill, flags; public short show, r2; public IntPtr r3, i, o, e; }
+    [StructLayout(LayoutKind.Sequential)] struct PROCINFO { public IntPtr hp, ht; public int pid, tid; }
+    [DllImport("kernel32", SetLastError=true, CharSet=CharSet.Unicode)] static extern bool CreateProcessW(string app, StringBuilder cmd, IntPtr pa, IntPtr ta, bool inh, int flags, IntPtr env, string dir, ref STARTUPINFO si, out PROCINFO pi);
+    [DllImport("kernel32")] static extern bool CloseHandle(IntPtr h);
+    [DllImport("kernel32")] static extern uint WaitForSingleObject(IntPtr h, uint ms);
+    [DllImport("kernel32")] static extern bool GetExitCodeProcess(IntPtr h, out uint code);
+    [DllImport("kernel32")] static extern bool TerminateProcess(IntPtr h, uint code);
+    public static int Run(string exe, string args, string dir, int ms) {
+        IntPtr d = CreateDesktopW("dr-test", IntPtr.Zero, IntPtr.Zero, 0, 0x01FF | 0x000F0000, IntPtr.Zero);
+        if (d == IntPtr.Zero) throw new Exception("CreateDesktop " + Marshal.GetLastWin32Error());
+        var si = new STARTUPINFO(); si.cb = Marshal.SizeOf(si); si.desktop = "WinSta0\\dr-test";
+        PROCINFO pi;
+        if (!CreateProcessW(exe, new StringBuilder("\"" + exe + "\" " + args), IntPtr.Zero, IntPtr.Zero, false, 0, IntPtr.Zero, dir, ref si, out pi))
+            throw new Exception("CreateProcess " + Marshal.GetLastWin32Error());
+        CloseHandle(pi.ht);
+        uint code = 999;
+        if (WaitForSingleObject(pi.hp, (uint)ms) != 0) TerminateProcess(pi.hp, 998);   // our own child, still running: a failure
+        WaitForSingleObject(pi.hp, 5000);
+        GetExitCodeProcess(pi.hp, out code); CloseHandle(pi.hp);
+        return (int)code;
+    }
+}
+'@
+function Update-Only([string]$exe, [string]$profileDir, [string]$url) {
+    $env:DR_TEST = '1'; $env:DR_TEST_DIR = Join-Path $repo 'dist\test'; $env:DR_PROFILE = $profileDir
+    Remove-Item env:DR_NOUPDATE -ErrorAction SilentlyContinue
+    if ($url) { $env:DR_UPDATE_URL = $url } else { Remove-Item env:DR_UPDATE_URL -ErrorAction SilentlyContinue }
+    New-Item -ItemType Directory -Force $profileDir | Out-Null
+    [DrUpd]::Run($exe, '--update-only', (Split-Path $exe), 120000)
+}
 $ok = $true
 try {
     # ---- 3. folder install
@@ -99,6 +138,52 @@ try {
         $glog -match "Death Rally Online $([regex]::Escape($new))" -and $glog -notmatch 'steam_api.dll was missing') {
         "PASS one-file exe without steam_api.dll: the update added it to the exe"
     } else { $ok = $false; "FAIL one-file exe without steam_api.dll"; $ulog; $glog }
+
+    # ---- 7. --update-only (TwoFly's update button): exit 0 up to date / updated, 1 failed, 2 off; no game started
+    $dead = 'http://localhost:1/releases.json'                  # nothing answers there
+    $ugame = "$work\uo-game"
+    Copy-Item -Recurse (Join-Path $repo 'dist\DeathRally') $ugame
+    Remove-Item "$ugame\no-update"
+    $uprof = "$work\profile-uo-folder"
+    $c = Update-Only "$ugame\dr.exe" $uprof "$base/releases.json"
+    $log = Get-Content "$uprof\dr-online.log" -Raw -ErrorAction SilentlyContinue
+    $marker = [IO.File]::ReadAllText("$ugame\SDL.dll", [Text.Encoding]::GetEncoding(28591)) -match "DRONLINE-VERSION=$([regex]::Escape($new))"
+    if ($c -eq 0 -and $marker -and $log -match 'update-only: up to date or updated: exit 0' -and $log -notmatch 'SDL_Init\(') { "PASS dr.exe --update-only: updated to $new, exit 0, no game" }
+    else { $ok = $false; "FAIL dr.exe --update-only (exit $c, marker $marker)"; $log }
+    $c = Update-Only "$ugame\dr.exe" $uprof "$base/releases.json"
+    $log = Get-Content "$uprof\dr-online.log" -Raw -ErrorAction SilentlyContinue
+    if ($c -eq 0 -and $log -match "update: up to date \($([regex]::Escape($new))\)") { "PASS dr.exe --update-only again: up to date, exit 0 (the log is added to, not replaced)" }
+    else { $ok = $false; "FAIL dr.exe --update-only up to date (exit $c)"; $log }
+    $c = Update-Only "$ugame\dr.exe" $uprof $dead
+    if ($c -eq 1) { "PASS dr.exe --update-only offline: exit 1" } else { $ok = $false; "FAIL dr.exe --update-only offline (exit $c)" }
+    Set-Content "$uprof\settings.ini" 'update=off' -Encoding ASCII
+    $c = Update-Only "$ugame\dr.exe" $uprof "$base/releases.json"
+    $log = Get-Content "$uprof\dr-online.log" -Raw -ErrorAction SilentlyContinue
+    if ($c -eq 2 -and $log -match 'update-only: updates are off \(settings.ini\): exit 2') { "PASS dr.exe --update-only with update=off: exit 2" }
+    else { $ok = $false; "FAIL dr.exe --update-only with update=off (exit $c)" }
+
+    $uexe = "$work\uo-single\DeathRally.exe"
+    New-Item -ItemType Directory -Force (Split-Path $uexe) | Out-Null
+    Copy-Item (Join-Path $repo 'dist\DeathRally.exe') $uexe
+    $uprof = "$work\profile-uo-single"
+    $c = Update-Only $uexe $uprof "$base/releases.json"
+    $ulog = Get-Content "$uprof\update\update.log" -Raw -ErrorAction SilentlyContinue
+    $glog = Get-Content "$uprof\dr-online.log" -Raw -ErrorAction SilentlyContinue
+    if ($c -eq 0 -and $ulog -match "is now death-rally-online $([regex]::Escape($new))" -and $glog -match 'update-only \(DeathRally.exe .*\): updated.*: exit 0' -and $glog -notmatch 'SDL_Init\(') {
+        "PASS DeathRally.exe --update-only: rewrote itself to $new, exit 0, the game did not start"
+    } else { $ok = $false; "FAIL DeathRally.exe --update-only (exit $c)"; $ulog; $glog }
+    $c = Update-Only $uexe $uprof "$base/releases.json"
+    $glog = Get-Content "$uprof\dr-online.log" -Raw -ErrorAction SilentlyContinue
+    if ($c -eq 0 -and $glog -match "update-only \(DeathRally.exe $([regex]::Escape($new))\): up to date: exit 0") { "PASS DeathRally.exe --update-only again: up to date, exit 0" }
+    else { $ok = $false; "FAIL DeathRally.exe --update-only up to date (exit $c)"; $glog }
+    $c = Update-Only $uexe $uprof $dead
+    if ($c -eq 1) { "PASS DeathRally.exe --update-only offline: exit 1" } else { $ok = $false; "FAIL DeathRally.exe --update-only offline (exit $c)" }
+    New-Item -ItemType File -Force "$uprof\no-update" | Out-Null
+    $c = Update-Only $uexe $uprof "$base/releases.json"
+    $glog = Get-Content "$uprof\dr-online.log" -Raw -ErrorAction SilentlyContinue
+    if ($c -eq 2 -and $glog -match 'Off \(no-update file\): exit 2') { "PASS DeathRally.exe --update-only with a no-update file: exit 2" }
+    else { $ok = $false; "FAIL DeathRally.exe --update-only with no-update (exit $c)"; $glog }
+    'DR_TEST', 'DR_TEST_DIR', 'DR_PROFILE', 'DR_UPDATE_URL' | ForEach-Object { Remove-Item "env:$_" -ErrorAction SilentlyContinue }
 
     # ---- 6. a DeathRally.exe of 0.3.1 (old launcher, no steam_api.dll inside)
     if (-not $NoOld) {

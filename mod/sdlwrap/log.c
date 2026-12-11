@@ -30,6 +30,7 @@
 #define LOG_CAP  (16u << 20)
 
 int g_log_level = LOG_NORMAL;
+BOOL g_log_append;
 static FILE *g_logf;
 static CRITICAL_SECTION g_log_cs;
 static BOOL g_cs_ready;
@@ -148,13 +149,14 @@ void log_open(void)
     log_dir_wanted(g_log_dir);
     snprintf(g_log_path, sizeof g_log_path, "%s\\" LOG_NAME, g_log_dir);
     if (g_log_level > LOG_OFF) {
-        rotate(g_log_dir);
-        g_logf = fopen(g_log_path, "w");
+        if (!g_log_append) rotate(g_log_dir);           /* --update-only adds its lines to the last game's log */
+        g_logf = fopen(g_log_path, g_log_append ? "a" : "w");
         g_log_size = 0;
+        if (g_logf && g_log_append) { fseek(g_logf, 0, SEEK_END); g_log_size = (unsigned)ftell(g_logf); }
         if (g_logf) {
-            write_header();
+            if (!g_log_append) write_header();
             fwrite(g_early, 1, g_early_n, g_logf); fflush(g_logf);
-            g_log_size = (unsigned)g_early_n;
+            g_log_size += (unsigned)g_early_n;
         }
     }
     g_early_n = 0;

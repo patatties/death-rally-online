@@ -209,6 +209,17 @@ waiting room opens Steam's invite overlay; `GameLobbyJoinRequested_t` (overlay a
 `GameRichPresenceJoinRequested_t` (friends list "Join game") put an invite entry at the top of the list and,
 when the player is on the Steam lobby screen, join it directly (an Esc injected into dr.exe's menu loop).
 
+**Command line (0.6, `args.c`).** `+connect <host>[:port]` sends the LAN `T_JOIN` straight to that address (no
+advert needed; the roster is accepted by address while the host's id is unknown). `+connect_lobby <id>` enters
+the Steam lobby (`JoinLobby`, `LobbyEnter_t`), reads the host from its data and leaves it again, then does the
+normal handshake as for an accepted invite. `-host` uses the same host path as the menu; `-who` picks the lobby
+type (public / friends only / private; only public lobbies are in the browser, a private game sets no rich
+presence `connect`). `-password`: the host keeps a 64-bit FNV-1a hash of it; `T_JOIN`
+carries the joiner's hash (PROTO 3), a wrong or missing one gets `T_CLOSED` with reason "password". Lobby data
+`pw=1` and the LAN advert's `locked` byte mark such games (`[pw]` in the lists). The main menu's
+`runMenu(0)` call (0x43a929) is redirected once to answer "Multiplayer Race"; until then an Esc every 600 ms
+skips the intro. dr.exe's `main` keeps only 10 `argv` entries but all of `argc`: `argc` is cut to 10 (0x43ace0).
+
 **Fake Steam for tests** (`DR_TEST=1` + `DR_FAKE_STEAM=<dir>`): the same `steam.c` interface over UDP loopback
 (ports 27900+, Steam id `0x01100001000000xx|port`); a lobby is a file `lobby-<id>.txt` in that folder,
 rewritten every second (stale after 5 s); `DR_FAKE_LAG`, `DR_FAKE_JITTER`, `DR_FAKE_LOSS` (ms, ms, %) shape

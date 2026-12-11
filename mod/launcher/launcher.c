@@ -45,9 +45,13 @@ static pak_entry *g_ent;
 static char **g_name;
 static char g_fill_file[MAX_PATH]; static DWORD g_fill_err;
 
+static BOOL g_update_only;                       /* --update-only: update, then exit (0/1/2), never a message box */
+static void game_log(const char *fmt, ...);
+
 static void die(const char *fmt, ...)
 {
     char msg[1024]; va_list ap; va_start(ap, fmt); vsnprintf(msg, sizeof msg, fmt, ap); va_end(ap);
+    if (g_update_only) { game_log("update-only (DeathRally.exe): %s: exit 1", msg); ExitProcess(1); }
     MessageBoxA(NULL, msg, "Death Rally", MB_ICONERROR | MB_OK);
     ExitProcess(1);
 }
@@ -177,12 +181,12 @@ static BOOL fill_run(const char *run)
 
 /* ---------------------------------------------------------------- settings.ini of the profile (shared with SDL.dll) */
 
-static BOOL setting_is(const char *key, const char *val)
+static BOOL setting_get(const char *key, char *out, size_t cap)     /* the last line key=value; FALSE: none */
 {
     char p[MAX_PATH]; snprintf(p, sizeof p, "%s\\settings.ini", g_profile);
     FILE *f = fopen(p, "rb");
     if (!f) return FALSE;
-    char line[256]; BOOL hit = FALSE; size_t kl = strlen(key);
+    char line[512]; BOOL hit = FALSE; size_t kl = strlen(key);
     while (fgets(line, sizeof line, f)) {
         char *l = line; while (*l == ' ' || *l == '\t') l++;
         if (_strnicmp(l, key, kl)) continue;
@@ -190,10 +194,34 @@ static BOOL setting_is(const char *key, const char *val)
         if (*l++ != '=') continue;
         while (*l == ' ' || *l == '\t') l++;
         char *e = l + strlen(l); while (e > l && (e[-1] == '\r' || e[-1] == '\n' || e[-1] == ' ')) *--e = 0;
-        hit = !_stricmp(l, val);
+        snprintf(out, cap, "%s", l); hit = TRUE;
     }
     fclose(f);
     return hit;
+}
+
+static BOOL setting_is(const char *key, const char *val)
+{
+    char v[MAX_PATH];
+    return setting_get(key, v, sizeof v) && !_stricmp(v, val);
+}
+
+static BOOL env_is_test(void) { char v[4]; return GetEnvironmentVariableA("DR_TEST", v, sizeof v) == 1 && v[0] == '1'; }
+
+/* a line in the game's own log, dr-online.log (log_folder of settings.ini, else the profile), added at its end */
+static void game_log(const char *fmt, ...)
+{
+    if (!g_profile[0]) return;
+    char dir[MAX_PATH], p[MAX_PATH + 32];
+    if (!setting_get("log_folder", dir, sizeof dir) || !dir[0] || env_is_test()) snprintf(dir, sizeof dir, "%s", g_profile);
+    snprintf(p, sizeof p, "%s\\dr-online.log", dir);
+    FILE *f = fopen(p, "a");
+    if (!f) { snprintf(p, sizeof p, "%s\\dr-online.log", g_profile); f = fopen(p, "a"); }
+    if (!f) return;
+    SYSTEMTIME t; GetLocalTime(&t);
+    fprintf(f, "%02d:%02d:%02d.%03d ", t.wHour, t.wMinute, t.wSecond, t.wMilliseconds);
+    va_list ap; va_start(ap, fmt); vfprintf(f, fmt, ap); va_end(ap);
+    fputc('\n', f); fclose(f);
 }
 
 /* ---------------------------------------------------------------- self-update (see the top) */
@@ -331,12 +359,13 @@ static void self_update(char use[32])
         DWORD start = GetTickCount();
         BOOL late = FALSE;
         for (;;) {
-            DWORD spent = GetTickCount() - start, limit = wnd ? 90000 : 4000;
+            /* --update-only: no window, and the check is waited for (as long as the download takes) */
+            DWORD spent = GetTickCount() - start, limit = g_update_only ? 300000 : wnd ? 90000 : 4000;
             if (spent >= limit) { late = TRUE; break; }
             DWORD r = MsgWaitForMultipleObjects(1, &t, FALSE, limit - spent, QS_ALLINPUT);
             if (r != WAIT_OBJECT_0 + 1) { late = r != WAIT_OBJECT_0; break; }
             while (PeekMessageA(&m, NULL, 0, 0, PM_REMOVE)) {
-                if (m.message == WM_UPD_FOUND && !wnd) wnd = show_updating(g_found_ver);
+                if (m.message == WM_UPD_FOUND && !wnd && !g_update_only) wnd = show_updating(g_found_ver);
                 TranslateMessage(&m); DispatchMessageA(&m);
             }
         }
@@ -523,7 +552,9 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show)
 {
     (void)inst; (void)prev; (void)show;
     GetModuleFileNameA(NULL, g_self, sizeof g_self);
-    open_pak();
+    /* --update-only (TwoFly's update button): the normal self-update, then exit; no game, no window, no box */
+    for (const char *p = cmd; p && (p = strstr(p, "-update-only")) != NULL; p++)
+        if ((p == cmd || p[-1] == ' ' || p[-1] == '-' || p[-1] == '"') && (!p[12] || p[12] == ' ' || p[12] == '"')) g_update_only = TRUE;
 
     /* the profile: per PC, from %USERPROFILE% (never the OneDrive-redirected Documents folder) */
     char given[MAX_PATH] = "";
@@ -534,17 +565,30 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show)
         snprintf(g_profile, sizeof g_profile, "%s\\Documents\\My Games\\Death Rally", up);
     }
     char probe[MAX_PATH]; snprintf(probe, sizeof probe, "%s\\x", g_profile); mkdirs(probe);
+    open_pak();
 
     own_version();
     delete_old_exes();
     char use[32];
     self_update(use);
+    BOOL off = !strncmp(g_upd_status, "Off", 3);
     if (use[0]) {                               /* DeathRally.exe itself becomes the new version */
-        HWND wnd = show_updating(use);
+        HWND wnd = g_update_only ? NULL : show_updating(use);
         MSG m; while (PeekMessageA(&m, NULL, 0, 0, PM_REMOVE)) DispatchMessageA(&m);
         BOOL done = !env_is("DR_UPDATE_INPLACE", "0") && rewrite_exe(use);
         if (wnd) DestroyWindow(wnd);
         if (done) { close_pak(); open_pak(); own_version(); use[0] = 0; }
+    }
+    if (g_update_only) {
+        /* 0: up to date or updated (the exe rewritten, or the new version kept in <profile>\update\<version> for
+         * the next start where the exe cannot be written), 1: the check or the download failed, 2: updates are off */
+        int code = off ? 2 : (g_fetch_result == UPD_CURRENT || g_fetch_result == UPD_GOT) ? 0 : 1;
+        game_log("update-only (DeathRally.exe %s): %s: exit %d", g_own_ver,
+                 code == 2 ? g_upd_status : code == 1 ? (g_fetch_result == UPD_OFFLINE ? "no answer from GitHub (offline?)" : "the update failed, see update\\update.log")
+                 : use[0] ? "updated (the new version is used from the next start)" : g_fetch_result == UPD_GOT ? "updated" : "up to date", code);
+        if (g_upd_logf) { upd_file_log("update-only: exit %d", code); fclose(g_upd_logf); g_upd_logf = NULL; }
+        CloseHandle(g_pak);
+        return code;
     }
 
     char temp[MAX_PATH]; GetTempPathA(sizeof temp, temp);

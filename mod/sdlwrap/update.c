@@ -9,7 +9,8 @@
  *
  * Off: settings.ini "update=off" or a file "no-update" in the profile (Documents\My Games\Death Rally) or in
  * the game folder (folders built from source have one), DR_NOUPDATE=1, and test mode (DR_TEST=1) unless
- * DR_UPDATE_URL points at a test server. The one-file DeathRally.exe updates in its launcher instead
+ * DR_UPDATE_URL points at a test server. "dr.exe --update-only" runs the same check at once and exits with
+ * 0 (up to date or updated), 1 (failed) or 2 (off), without a window. The one-file DeathRally.exe updates in its launcher instead
  * (mod/launcher/launcher.c), before the game starts.
  */
 #include "dronline.h"
@@ -118,17 +119,16 @@ static BOOL install(ZFile *files, int nf)
     return FALSE;
 }
 
-static DWORD WINAPI update_thread(void *arg)
+/* the check and the install: 0 up to date or installed, 1 failed (offline, a bad download, cannot write) */
+static int check_and_install(void)
 {
-    (void)arg;
-    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
     char lockp[MAX_PATH];
     path_in_game(lockp, sizeof lockp, "dronline-update.lock");
     HANDLE lock = CreateFileA(lockp, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_HIDDEN | FILE_FLAG_DELETE_ON_CLOSE, NULL);
     if (lock == INVALID_HANDLE_VALUE) {
         DWORD e = GetLastError();
         dr_log(e == ERROR_SHARING_VIOLATION ? "update: another process is checking" : "update: cannot write in the game folder (error %lu), no update", e);
-        return 0;
+        return 1;
     }
     delete_matching("*.dronline-new");     /* left by an update that was cut off */
     delete_matching("*.dronline-old");     /* the files an earlier update replaced (no longer loaded) */
@@ -140,27 +140,59 @@ static DWORD WINAPI update_thread(void *arg)
     upd_allow_http = g_test;
     upd_agent = L"death-rally-online-updater/" WSTR(DR_VERSION_RAW);
     ZFile files[MAX_FILES];
-    int nf = 0, r = upd_fetch(api, DR_VERSION, version, files, &nf, 4000, NULL, NULL);
+    int nf = 0, r = upd_fetch(api, DR_VERSION, version, files, &nf, 4000, NULL, NULL), code = 1;
     dr_dbg("update: result %d%s%s, %d file(s)", r, r == UPD_GOT ? ", version " : "", r == UPD_GOT ? version : "", nf);
+    if (r == UPD_CURRENT) code = 0;
     if (r == UPD_GOT) {
-        if (install(files, nf)) dr_log("update: version %s installed, it runs from the next start", version);
+        if (install(files, nf)) { dr_log("update: version %s installed, it runs from the next start", version); code = 0; }
         for (int i = 0; i < nf; i++) free(files[i].data);
     }
     CloseHandle(lock);
+    return code;
+}
+
+static DWORD WINAPI update_thread(void *arg)
+{
+    (void)arg;
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+    check_and_install();
     return 0;
+}
+
+/* why updates are off for this start, or NULL */
+static const char *off_reason(void)
+{
+    char p[MAX_PATH];
+    if (env_is("DR_NOUPDATE", "1")) return "DR_NOUPDATE=1";
+    if (g_test && !GetEnvironmentVariableA("DR_UPDATE_URL", NULL, 0)) return "test mode";
+    if (!_stricmp(setting("update", "on"), "off")) return "settings.ini";
+    snprintf(p, sizeof p, "%s\\no-update", g_profile);
+    if (GetFileAttributesA(p) != INVALID_FILE_ATTRIBUTES) return "no-update in the profile";
+    path_in_game(p, sizeof p, "no-update");
+    if (GetFileAttributesA(p) != INVALID_FILE_ATTRIBUTES) return "no-update in the game folder";
+    return NULL;
 }
 
 void update_start(void)
 {
-    char p[MAX_PATH];
     if (g_single) return;                                   /* the launcher of DeathRally.exe did it */
-    if (env_is("DR_NOUPDATE", "1")) { dr_log("update: off (DR_NOUPDATE=1)"); return; }
-    if (g_test && !GetEnvironmentVariableA("DR_UPDATE_URL", NULL, 0)) { dr_log("update: off (test mode)"); return; }
-    if (!_stricmp(setting("update", "on"), "off")) { dr_log("update: off (settings.ini)"); return; }
-    snprintf(p, sizeof p, "%s\\no-update", g_profile);
-    if (GetFileAttributesA(p) != INVALID_FILE_ATTRIBUTES) { dr_log("update: off (no-update in the profile)"); return; }
-    path_in_game(p, sizeof p, "no-update");
-    if (GetFileAttributesA(p) != INVALID_FILE_ATTRIBUTES) { dr_log("update: off (no-update in the game folder)"); return; }
+    const char *off = off_reason();
+    if (off) { dr_log("update: off (%s)", off); return; }
     HANDLE t = CreateThread(NULL, 0, update_thread, NULL, 0, NULL);
     if (t) CloseHandle(t);
+}
+
+/* --update-only (args.c) on dr.exe of a folder install (the Steam game): the same check as at a normal start,
+ * now, waiting for it; no window. Exit code: 0 up to date or updated, 1 failed, 2 updates are off. */
+int update_only(void)
+{
+    int code;
+    const char *off = off_reason();
+    if (g_single) { dr_log("update-only: dr.exe of the one-file build: DeathRally.exe --update-only updates it"); code = 1; }
+    else if (off) { dr_log("update-only: updates are off (%s): exit 2", off); code = 2; }
+    else {
+        code = check_and_install();
+        dr_log("update-only: %s: exit %d", code ? "the update failed" : "up to date or updated", code);
+    }
+    return code;
 }

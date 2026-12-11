@@ -21,9 +21,11 @@ typedef struct {
     NetAddr addr; DWORD seen;
     /* Steam lobby browser */
     uint64_t lobby; int ping; char cc[3]; uint8_t racing, invite; char persona[32];
+    uint8_t locked;                         /* the host set a -password */
 } NetGame;
 
 enum { NJ_NONE, NJ_ASKING, NJ_IN, NJ_STARTED, NJ_CLOSED };
+enum { NJR_NONE, NJR_PASSWORD, NJR_SILENT };   /* net_join_refused: why NJ_CLOSED (silent: never heard from the host) */
 
 BOOL net_open(int mode);                    /* NET_LAN or NET_STEAM; FALSE: not available */
 int net_mode(void);
@@ -44,6 +46,11 @@ const NetSettings *net_join_settings(void); /* joiner: the host's settings from 
 void net_join_leave(void);
 BOOL net_take_invite(NetGame *g);           /* Steam: an accepted invite / "Join game" (once) */
 BOOL net_has_invite(void);
+void net_host_password(const char *pw);     /* -password: joiners must give the same (NULL/"": open) */
+void net_join_password(const char *pw);     /* what we give when joining */
+BOOL net_host_locked(void);
+int net_join_refused(void);                 /* NJR_*: why the last join ended (NJ_CLOSED) */
+BOOL net_resolve(const char *host, uint16_t port, NetAddr *out);   /* +connect: IPv4 or a host name */
 
 BOOL net_in_session(void);
 int net_my_slot(void);
@@ -72,7 +79,10 @@ const char *steam_persona(void);
 const char *steam_friend_name(uint64_t sid);
 void steam_send(uint64_t to, const void *data, int n);   /* unreliable, no Nagle; net.c does the rest */
 void steam_close(uint64_t to);
-void steam_host(BOOL on);                   /* a public lobby (+ rich presence) while hosting */
+void steam_host(BOOL on);                   /* a lobby (+ rich presence) while hosting */
+void steam_lobby_type(int who);             /* WHO_ALL (public, default), WHO_FRIENDS, WHO_PRIVATE (invites only) */
+void steam_join_lobby(uint64_t lobby);      /* +connect_lobby: find its host; then net_steam_join_request */
+const char *steam_join_lobby_failed(void);  /* why that did not work (NULL: not (yet) failed) */
 void steam_lobby_data(const char *kv);      /* "key=value\n..." describing the hosted game */
 void steam_list(BOOL on);                   /* refresh the lobby list every few seconds while on */
 BOOL steam_invite_overlay(void);            /* Steam's invite dialog for our lobby */

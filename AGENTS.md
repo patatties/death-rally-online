@@ -1,5 +1,18 @@
 # Instructions for agents (Death Rally Online)
 
+> **Workspace (2026-12-11): ALWAYS work from the project folder in OneDrive:**
+> - laptop: `C:\Users\peter\OneDrive\Gamesdev\DeathRally`
+> - Gaming-Pc: `C:\Users\patatties\OneDrive\gamesdev\DeathRally`
+>
+> Both are the same synced OneDrive folder (Windows ignores the case difference). Main repo in
+> `...\Gamesdev\DeathRally\DeathRally`, worktrees as siblings `...\Gamesdev\DeathRally\DeathRally-<task>`,
+> screenshots, logs and scratch files in subfolders of `...\Gamesdev\DeathRally\` (e.g. `screenshots\`).
+> Never again put loose files in the OneDrive root or in `OneDrive\VSCode`, and never create files or folders
+> anywhere else in OneDrive.
+> Worktree links are relative (`worktree.useRelativePaths=true`, needs git 2.48+), so the shared `.git` works
+> on both PCs. If a worktree shows as prunable, never `git worktree prune`: run
+> `git worktree repair --relative-paths` from the main repo instead.
+
 The same rules as [CLAUDE.md](CLAUDE.md); this file is for agents that read AGENTS.md. Read both
 [goal.md](goal.md) and [to-do.md](to-do.md) before you start, and [docs/research.md](docs/research.md) for
 what we know about dr.exe.
@@ -20,7 +33,20 @@ The user (Peter) talks Dutch; code, comments, commits and docs are in English.
    Steam; Spacewar (app ID 480) for games that are not Steam-native; **a lobby browser**.
 6. **Test runs that don't involve the user run in the background:** invisible desktop, no sound, never grabbing
    mouse or keyboard (`mod\test\dr.ps1`; visible only when the user asks).
+7. **On Peter's OneDrive, ALWAYS work from `OneDrive\Gamesdev\DeathRally`;** never create files or folders
+   elsewhere in OneDrive.
 
+## Tasks from the tracker (Peter, 2026-12-11)
+
+Tasks for this game are GitHub issues in the private repo `patatties/gamesdev-tracker`, label `deathrally`
+(other games have their own labels: cod2, cod4, generals, tab, gta2, fifa98). At the start of every session:
+`gh issue list -R patatties/gamesdev-tracker -l deathrally --state open`, put each open issue in to-do.md (with
+its number) and pick them up under the rules above (sub-agents, background tests). When an issue is done:
+release through the release sub-agent (raise `mod\VERSION`, merge `dev` into `main`, `mod\release.ps1 -Publish`,
+no approval needed), then close the issue with a short comment saying what can be done now: the exact switch
+names / settings, an example command line, the version it shipped in, and any deviation from the request. Only
+partly done: comment what works and what is missing, and leave it open. Never put personal data (Steam IDs,
+names, passwords, paths with user names) in the tracker.
 ## Hard limits
 
 - Never commit Remedy's files (dr.exe, *.BPA, *.HAF, *.bmp, SDL_remedy.dll, fmod.dll, msvcr71.dll), the packed

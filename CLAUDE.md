@@ -1,5 +1,18 @@
 # Instructions for Claude (Death Rally Online)
 
+> **Workspace (2026-12-11): ALWAYS work from the project folder in OneDrive:**
+> - laptop: `C:\Users\peter\OneDrive\Gamesdev\DeathRally`
+> - Gaming-Pc: `C:\Users\patatties\OneDrive\gamesdev\DeathRally`
+>
+> Both are the same synced OneDrive folder (Windows ignores the case difference). Main repo in
+> `...\Gamesdev\DeathRally\DeathRally`, worktrees as siblings `...\Gamesdev\DeathRally\DeathRally-<task>`,
+> screenshots, logs and scratch files in subfolders of `...\Gamesdev\DeathRally\` (e.g. `screenshots\`).
+> Never again put loose files in the OneDrive root or in `OneDrive\VSCode`, and never create files or folders
+> anywhere else in OneDrive.
+> Worktree links are relative (`worktree.useRelativePaths=true`, needs git 2.48+), so the shared `.git` works
+> on both PCs. If a worktree shows as prunable, never `git worktree prune`: run
+> `git worktree repair --relative-paths` from the main repo instead.
+
 Remedy's Death Rally (1996; the free 2009 Windows port, on Steam as "Death Rally (Classic)", app 358270) for
 modern Windows: one portable exe, settings in My Games, and LAN + Steam multiplayer. Remedy's EULA forbids
 redistributing the game: never describe a build containing Remedy's files as freely redistributable.
@@ -31,10 +44,24 @@ whitelist.
 6. **Test runs that don't involve the user run in the background:** invisible desktop, no sound, never
    grabbing mouse or keyboard, so the user can keep working on the development machine undisturbed.
    (Visible test windows only when the user is involved and asks for them.)
+7. **On Peter's OneDrive, ALWAYS work from this project's own folder under `OneDrive\Gamesdev\`**
+   (`OneDrive\Gamesdev\DeathRally`). Never create files or folders elsewhere in OneDrive.
 
+## Tasks from the tracker (Peter, 2026-12-11)
+
+Tasks for this game are GitHub issues in the private repo `patatties/gamesdev-tracker`, label `deathrally`
+(other games have their own labels: cod2, cod4, generals, tab, gta2, fifa98). At the start of every session:
+`gh issue list -R patatties/gamesdev-tracker -l deathrally --state open`, put each open issue in to-do.md (with
+its number) and pick them up under the rules above (sub-agents, background tests). When an issue is done:
+release through the release sub-agent (raise `mod\VERSION`, merge `dev` into `main`, `mod\release.ps1 -Publish`,
+no approval needed), then close the issue with a short comment saying what can be done now: the exact switch
+names / settings, an example command line, the version it shipped in, and any deviation from the request. Only
+partly done: comment what works and what is missing, and leave it open. Never put personal data (Steam IDs,
+names, passwords, paths with user names) in the tracker.
 ## Start of every session
 
-Read [goal.md](goal.md), [to-do.md](to-do.md) and [docs/research.md](docs/research.md), then continue with the
+Check the open tracker issues (label `deathrally`, see above) and add them to to-do.md. Read [goal.md](goal.md),
+[to-do.md](to-do.md) and [docs/research.md](docs/research.md), then continue with the
 first open item (through sub-agents).
 
 ## Working rules

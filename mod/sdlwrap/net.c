@@ -36,15 +36,15 @@
 
 /* ---------------------------------------------------------------- protocol */
 
-#define PROTO 2                         /* bump when the wire format changes: other versions are not listed */
+#define PROTO 3                         /* bump when the wire format changes: other versions are not listed (3: password) */
 enum { T_LOBBY = 1, T_ADVERT, T_JOIN, T_ROSTER, T_LEAVE, T_CLOSED, T_START, T_START_ACK, T_DATA, T_ACK };
 enum { K_BYTES = 0, K_BARRIER = 1, K_ORDER = 2 };
 
 #pragma pack(push, 1)
 typedef struct { char magic[3]; uint8_t proto, type, pad[3]; uint32_t from, to; } Hdr;
 typedef struct { Hdr h; uint32_t seq; uint8_t data[1]; } PktLobby;
-typedef struct { Hdr h; char name[12]; uint8_t players, open, races, weapons; int32_t money; char version[16]; } PktAdvert;
-typedef struct { Hdr h; char name[12]; } PktJoin;
+typedef struct { Hdr h; char name[12]; uint8_t players, open, races, weapons; int32_t money; char version[16]; uint8_t locked, pad2[3]; } PktAdvert;
+typedef struct { Hdr h; char name[12]; uint64_t pw; } PktJoin;   /* pw: hash of the -password, 0 none */
 typedef struct { Hdr h; uint8_t n, pad[3]; uint32_t ids[NET_MAXP]; char names[NET_MAXP][12]; NetSettings s; } PktRoster;
 typedef struct { uint32_t ip; uint16_t port; uint8_t kind, pad; uint64_t sid; } WireAddr;
 typedef struct { Hdr h; NetSettings s; uint8_t n, pad[3]; uint32_t ids[NET_MAXP]; char names[NET_MAXP][12]; WireAddr addr[NET_MAXP]; } PktStart;
@@ -115,6 +115,10 @@ static NetGame g_sgames[16]; static int g_nsgames;        /* Steam lobby list */
 static NetGame g_invite; static BOOL g_invite_new;        /* Steam: accepted invite */
 static PktStart g_start_pkt; static BOOL g_start_acked[NET_MAXP];
 static BOOL g_steam_hosting;
+/* -password (args.c): only a hash goes over the wire (a lock for a game, not account security); 0 = none */
+static uint64_t g_host_pw, g_join_pw;
+static int g_join_refused;                      /* the host refused us: NJR_* */
+static uint32_t g_refused_logged;               /* host: the last joiner refused (logged once) */
 
 /* the netgame session */
 static BOOL g_session;
@@ -226,6 +230,36 @@ BOOL net_open(int mode)
     if (th) CloseHandle(th);
     dr_log("net: transport started (%s), id %08x", mode == NET_STEAM ? "Steam" : "LAN", g_id);
     return TRUE;
+}
+
+static uint64_t pw_hash(const char *pw)        /* FNV-1a 64 of "dr-online:" + password */
+{
+    if (!pw || !pw[0]) return 0;
+    uint64_t h = 0xcbf29ce484222325ull;
+    for (const char *s = "dr-online:"; *s; s++) { h ^= (uint8_t)*s; h *= 0x100000001b3ull; }
+    for (const char *s = pw; *s; s++) { h ^= (uint8_t)*s; h *= 0x100000001b3ull; }
+    return h ? h : 1;
+}
+
+void net_host_password(const char *pw) { g_host_pw = pw_hash(pw); }
+void net_join_password(const char *pw) { g_join_pw = pw_hash(pw); }
+BOOL net_host_locked(void) { return g_host_pw != 0; }
+int net_join_refused(void) { return g_join_refused; }
+
+/* an IPv4 address or a host name (+connect); port in host order */
+BOOL net_resolve(const char *host, uint16_t port, NetAddr *out)
+{
+    memset(out, 0, sizeof *out);
+    out->kind = NET_LAN; out->port = htons(port);
+    unsigned long ip = inet_addr(host);
+    if (ip != INADDR_NONE) { out->ip = (uint32_t)ip; return TRUE; }
+    WSADATA w; if (WSAStartup(MAKEWORD(2, 2), &w)) return FALSE;
+    struct addrinfo hints, *res = NULL;
+    memset(&hints, 0, sizeof hints); hints.ai_family = AF_INET; hints.ai_socktype = SOCK_DGRAM;
+    BOOL ok = !getaddrinfo(host, NULL, &hints, &res) && res;
+    if (ok) out->ip = ((struct sockaddr_in *)res->ai_addr)->sin_addr.s_addr;
+    if (res) freeaddrinfo(res);
+    return ok;
 }
 
 int net_mode(void) { return g_mode; }
@@ -462,7 +496,7 @@ void net_session_end(void)
 {
     if (!g_session) return;
     EnterCriticalSection(&g_cs);
-    for (int i = 0; i < g_count; i++) if (i != g_my_slot && g_peer[i].tx) { PktJoin l; hdr(&l.h, T_LEAVE, g_peer[i].id); memcpy(l.name, g_name, 12); send_to(&g_peer[i].addr, &l, sizeof l); }
+    for (int i = 0; i < g_count; i++) if (i != g_my_slot && g_peer[i].tx) { PktJoin l; memset(&l, 0, sizeof l); hdr(&l.h, T_LEAVE, g_peer[i].id); memcpy(l.name, g_name, 12); send_to(&g_peer[i].addr, &l, sizeof l); }
     g_session = FALSE;
     char rtt[80] = ""; int o = 0;
     for (int i = 0; i < g_count; i++) if (i != g_my_slot && g_peer[i].tx) o += snprintf(rtt + o, sizeof rtt - o, " %s %d ms", g_peer[i].name, g_peer[i].srtt);
@@ -599,10 +633,10 @@ BOOL net_join(const NetGame *g)
     g_join_host = g->host_id; g_join_addr = g->addr;
     memset(&g_join_settings, 0, sizeof g_join_settings);
     g_join_settings.races = g->races; g_join_settings.money = g->money; g_join_settings.weapons = g->weapons;
-    g_join_state = NJ_ASKING; g_join_last = GetTickCount();
+    g_join_state = NJ_ASKING; g_join_last = GetTickCount(); g_join_refused = NJR_NONE;
     g_nmembers = 0;
     g_role = 2;
-    PktJoin j; hdr(&j.h, T_JOIN, g->host_id); memcpy(j.name, g_name, 12);
+    PktJoin j; memset(&j, 0, sizeof j); hdr(&j.h, T_JOIN, g->host_id); memcpy(j.name, g_name, 12); j.pw = g_join_pw;
     send_to(&g_join_addr, &j, sizeof j);
     if (g->invite) { g_invite.invite = 0; }
     LeaveCriticalSection(&g_cs);
@@ -616,7 +650,7 @@ const NetSettings *net_join_settings(void) { return &g_join_settings; }
 void net_join_leave(void)
 {
     EnterCriticalSection(&g_cs);
-    if (g_role == 2) { PktJoin l; hdr(&l.h, T_LEAVE, g_join_host); memcpy(l.name, g_name, 12); for (int k = 0; k < 3; k++) send_to(&g_join_addr, &l, sizeof l); }
+    if (g_role == 2) { PktJoin l; memset(&l, 0, sizeof l); hdr(&l.h, T_LEAVE, g_join_host); memcpy(l.name, g_name, 12); for (int k = 0; k < 3; k++) send_to(&g_join_addr, &l, sizeof l); }
     g_role = 0; g_join_state = NJ_NONE; g_nmembers = 0;
     LeaveCriticalSection(&g_cs);
     if (g_join_addr.kind == NET_STEAM) steam_close(g_join_addr.sid);
@@ -694,8 +728,8 @@ static void steam_advert(void)
     const NetSettings *s = g_session ? &g_settings : &g_host_settings;
     int players = g_session ? g_count : g_nmembers;
     snprintf(kv, sizeof kv, "game=death-rally-online\nver=%s\nproto=%d\nhid=%08x\nhost=%s\nplayers=%d\nopen=%d\nraces=%d\nmoney=%d\n"
-             "weapons=%d\nstate=%s\nrace=%d\n", DR_VERSION, PROTO, g_id, g_name, players, !g_session && players < NET_MAXP,
-             s->races, s->money, s->weapons, g_session ? "racing" : "open", g_session ? MP_RACE_INDEX + 1 : 0);
+             "weapons=%d\nstate=%s\nrace=%d\npw=%d\n", DR_VERSION, PROTO, g_id, g_name, players, !g_session && players < NET_MAXP,
+             s->races, s->money, s->weapons, g_session ? "racing" : "open", g_session ? MP_RACE_INDEX + 1 : 0, g_host_pw != 0);
     steam_lobby_data(kv);
 }
 
@@ -763,6 +797,7 @@ static void on_packet(const uint8_t *buf, int n, const NetAddr *from)
         NetGame *g = &g_games[k];
         g->host_id = h->from; memcpy(g->host, a->name, 11); g->host[11] = 0;
         g->players = a->players; g->open = a->open; g->races = a->races; g->weapons = a->weapons; g->money = a->money;
+        g->locked = a->locked;
         memcpy(g->version, a->version, 15); g->version[15] = 0;
         if (is_loopback(&g->addr) && !is_loopback(from)) {}   /* keep the loopback address: same PC */
         else if (!is_loopback(&g->addr) && is_loopback(from)) g->addr = *from;
@@ -773,6 +808,16 @@ static void on_packet(const uint8_t *buf, int n, const NetAddr *from)
         if (g_role != 1 || n < (int)sizeof(PktJoin)) return;
         const PktJoin *j = (const PktJoin *)buf;
         int k = member_index(h->from);
+        if (k < 0 && g_host_pw && j->pw != g_host_pw) {         /* a locked game: the wrong (or no) -password */
+            Hdr c; hdr(&c, T_CLOSED, h->from); c.pad[0] = NJR_PASSWORD;
+            send_to(from, &c, sizeof c);
+            if (g_refused_logged != h->from) {
+                g_refused_logged = h->from;
+                char nm[12]; memcpy(nm, j->name, 11); nm[11] = 0;
+                dr_log("net: %s (%08x) refused: %s password", nm, h->from, j->pw ? "wrong" : "no");
+            }
+            return;
+        }
         if (k < 0) {
             if (g_nmembers >= NET_MAXP) return;
             k = g_nmembers++;
@@ -812,7 +857,13 @@ static void on_packet(const uint8_t *buf, int n, const NetAddr *from)
         return;
     }
     case T_CLOSED:
-        if (g_role == 2 && h->from == g_join_host) { g_join_state = NJ_CLOSED; dr_log("net: the host closed the game"); }
+        /* by address while the host's id is not known yet (+connect, an invite) */
+        if (g_role == 2 && g_join_state != NJ_CLOSED && (g_join_host ? h->from == g_join_host : addr_eq(from, &g_join_addr))) {
+            g_join_state = NJ_CLOSED;
+            g_join_refused = h->pad[0] == NJR_PASSWORD ? NJR_PASSWORD : NJR_NONE;
+            dr_log(g_join_refused == NJR_PASSWORD ? "net: the host refused us: the game is locked and our -password is %s" : "net: the host closed the game%s",
+                   g_join_refused == NJR_PASSWORD ? (g_join_pw ? "wrong" : "missing") : "");
+        }
         return;
     case T_START: {
         if (n < (int)sizeof(PktStart) || h->from != g_join_host) return;
@@ -863,6 +914,7 @@ static void periodic(void)
             PktAdvert a; memset(&a, 0, sizeof a); hdr(&a.h, T_ADVERT, 0);
             memcpy(a.name, g_name, 11); a.players = (uint8_t)g_nmembers; a.open = g_nmembers < NET_MAXP;
             a.races = g_host_settings.races; a.weapons = g_host_settings.weapons; a.money = g_host_settings.money;
+            a.locked = g_host_pw != 0;
             snprintf(a.version, sizeof a.version, "%s", DR_VERSION);
             send_all_ports(&a, sizeof a);
         }
@@ -883,11 +935,11 @@ static void periodic(void)
     if (g_role == 2 && (g_join_state == NJ_ASKING || g_join_state == NJ_IN)) {   /* joiner: keep asking / alive */
         if (now - last_join >= 500) {
             last_join = now;
-            PktJoin j; hdr(&j.h, T_JOIN, g_join_host); memcpy(j.name, g_name, 12);
+            PktJoin j; memset(&j, 0, sizeof j); hdr(&j.h, T_JOIN, g_join_host); memcpy(j.name, g_name, 12); j.pw = g_join_pw;
             send_to(&g_join_addr, &j, sizeof j);
         }
         DWORD limit = g_join_addr.kind == NET_STEAM && g_join_state == NJ_ASKING ? 15000 : PRESTART_TIMEOUT_MS;
-        if (now - g_join_last > limit) { g_join_state = NJ_CLOSED; dr_log("net: the host went silent"); }
+        if (now - g_join_last > limit) { g_join_refused = g_join_state == NJ_ASKING ? NJR_SILENT : NJR_NONE; g_join_state = NJ_CLOSED; dr_log("net: the host went silent"); }
     }
     if (g_role == 3 && now - last_start >= 150) {                   /* host: the start until acked */
         last_start = now;
