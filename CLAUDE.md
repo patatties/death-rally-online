@@ -47,9 +47,21 @@ whitelist.
 7. **On Peter's OneDrive, ALWAYS work from this project's own folder under `OneDrive\Gamesdev\`**
    (`OneDrive\Gamesdev\DeathRally`). Never create files or folders elsewhere in OneDrive.
 
+## Tasks from the tracker (Peter, 2026-12-11)
+
+Tasks for this game are GitHub issues in the private repo `patatties/gamesdev-tracker`, label `deathrally`
+(other games have their own labels: cod2, cod4, generals, tab, gta2, fifa98). At the start of every session:
+`gh issue list -R patatties/gamesdev-tracker -l deathrally --state open`, put each open issue in to-do.md (with
+its number) and pick them up under the rules above (sub-agents, background tests). When an issue is done:
+release through the release sub-agent (raise `mod\VERSION`, merge `dev` into `main`, `mod\release.ps1 -Publish`,
+no approval needed), then close the issue with a short comment saying what can be done now: the exact switch
+names / settings, an example command line, the version it shipped in, and any deviation from the request. Only
+partly done: comment what works and what is missing, and leave it open. Never put personal data (Steam IDs,
+names, passwords, paths with user names) in the tracker.
 ## Start of every session
 
-Read [goal.md](goal.md), [to-do.md](to-do.md) and [docs/research.md](docs/research.md), then continue with the
+Check the open tracker issues (label `deathrally`, see above) and add them to to-do.md. Read [goal.md](goal.md),
+[to-do.md](to-do.md) and [docs/research.md](docs/research.md), then continue with the
 first open item (through sub-agents).
 
 ## Working rules

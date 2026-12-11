@@ -1,6 +1,11 @@
-# To do
+﻿# To do
 
 The single list of open work (see CLAUDE.md). Newest decisions first within each section.
+
+## From the tracker (patatties/gamesdev-tracker, label deathrally)
+
+- [ ] #4 TwoFly: +connect <ip>[:port], +connect_lobby <id> at start, -host lan|steam with options (-name,
+      -races, -money, -weapons, -tracks, -who, -password), --update-only with exit codes 0/1/2; document in README
 
 ## Waiting for Peter
 
