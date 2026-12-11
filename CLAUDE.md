@@ -1,5 +1,11 @@
 # Instructions for Claude (Death Rally Online)
 
+> **Workspace (2026-12-11): ALWAYS work from `C:\Users\peter\OneDrive\Gamesdev\DeathRally`.** Main repo in
+> `...\Gamesdev\DeathRally\DeathRally`, worktrees as siblings `...\Gamesdev\DeathRally\DeathRally-<task>`,
+> screenshots, logs and scratch files in subfolders of `...\Gamesdev\DeathRally\` (e.g. `screenshots\`).
+> Never again put loose files in the OneDrive root or in `OneDrive\VSCode`, and never create files or folders
+> anywhere else in OneDrive.
+
 Remedy's Death Rally (1996; the free 2009 Windows port, on Steam as "Death Rally (Classic)", app 358270) for
 modern Windows: one portable exe, settings in My Games, and LAN + Steam multiplayer. Remedy's EULA forbids
 redistributing the game: never describe a build containing Remedy's files as freely redistributable.
@@ -31,6 +37,8 @@ whitelist.
 6. **Test runs that don't involve the user run in the background:** invisible desktop, no sound, never
    grabbing mouse or keyboard, so the user can keep working on the development machine undisturbed.
    (Visible test windows only when the user is involved and asks for them.)
+7. **On Peter's OneDrive, ALWAYS work from this project's own folder under `OneDrive\Gamesdev\`**
+   (`OneDrive\Gamesdev\DeathRally`). Never create files or folders elsewhere in OneDrive.
 
 ## Start of every session
 

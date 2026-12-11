@@ -1,5 +1,11 @@
 # Instructions for agents (Death Rally Online)
 
+> **Workspace (2026-12-11): ALWAYS work from `C:\Users\peter\OneDrive\Gamesdev\DeathRally`.** Main repo in
+> `...\Gamesdev\DeathRally\DeathRally`, worktrees as siblings `...\Gamesdev\DeathRally\DeathRally-<task>`,
+> screenshots, logs and scratch files in subfolders of `...\Gamesdev\DeathRally\` (e.g. `screenshots\`).
+> Never again put loose files in the OneDrive root or in `OneDrive\VSCode`, and never create files or folders
+> anywhere else in OneDrive.
+
 The same rules as [CLAUDE.md](CLAUDE.md); this file is for agents that read AGENTS.md. Read both
 [goal.md](goal.md) and [to-do.md](to-do.md) before you start, and [docs/research.md](docs/research.md) for
 what we know about dr.exe.
@@ -20,6 +26,8 @@ The user (Peter) talks Dutch; code, comments, commits and docs are in English.
    Steam; Spacewar (app ID 480) for games that are not Steam-native; **a lobby browser**.
 6. **Test runs that don't involve the user run in the background:** invisible desktop, no sound, never grabbing
    mouse or keyboard (`mod\test\dr.ps1`; visible only when the user asks).
+7. **On Peter's OneDrive, ALWAYS work from `OneDrive\Gamesdev\DeathRally`;** never create files or folders
+   elsewhere in OneDrive.
 
 ## Hard limits
 
