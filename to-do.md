@@ -1,4 +1,4 @@
-﻿# To do
+# To do
 
 The single list of open work (see CLAUDE.md). Newest decisions first within each section.
 
