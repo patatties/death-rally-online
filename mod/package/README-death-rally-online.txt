@@ -61,7 +61,30 @@ PLAYING OVER STEAM
  3. The others: Join An Existing Game lists every public game (host, players, races, money,
     weapons, country, ping). Pick one, press Enter.
  4. A friend on the Steam Game screen can also accept your invite in the Steam overlay
-    (Shift+Tab) or use 
+    (Shift+Tab) or use Join game on you in the Steam friends list.
+
+COMMAND LINE (for launchers such as TwoFly; on dr.exe and DeathRally.exe)
+ With +connect, +connect_lobby or -host the game skips the settings window and the intro and goes
+ straight to the waiting room. If that fails, you are on the normal multiplayer screen and the
+ reason is in dr-online.log.
+  +connect <ip or name>[:port]   join that LAN game (port 20480 by default; direct, no broadcast)
+  +connect_lobby <lobby id>      join that Steam game (as an accepted invite)
+  -host lan | -host steam        host a game; Enter in the waiting room starts it
+  -name <driver>                 driver name (max 10), no name dialog; face and colour as last time
+  -races <1-9>  -money <100-1000000>  -weapons on|off            host settings
+  -tracks 3,7,1 | -tracks random  host: tracks in order (0-17 or names), the rest random
+  -who all|friends|private       Steam host: lobby browser, friends only, or invite only
+  -password <pw>                 host: the game needs it; join: the password to send ([pw] in lists)
+  --update-only                  only update the mod, then exit: 0 up to date/updated, 1 failed,
+                                 2 updates off. One "update-only:" line in dr-online.log.
+ Examples:
+  dr.exe -host lan -name Max -races 4 -money 2000 -weapons off -tracks 3,7,1 -password secret
+  dr.exe +connect 192.168.1.20 -name Anna -password secret
+  dr.exe -host steam -who friends
+  dr.exe --update-only
+ dr.exe reads its own switches (-window ...) only among the first 9 arguments: put them first.
+
+UNINSTALL
  Double-click uninstall.cmd (puts Remedy's SDL.dll back, removes steam_api.dll), or let Steam
  "Verify integrity of game files".
 

@@ -14,7 +14,7 @@
  * (mod\build.ps1 reads mode_names and the default from it into scalemodes.h).
  *
  * Skipped (the settings still apply): "Show this window at every start" off (settings.ini launcher=off), the
- * command line has -nolauncher or +connect_lobby (a Steam invite starts straight away); shown anyway when Shift
+ * command line has -nolauncher, +connect, +connect_lobby or -host (args.c: straight into the game); shown anyway when Shift
  * is held at start or with -launcher. Test runs (DR_TEST=1) never show it, except DR_PRELAUNCH_SHOT=<file.bmp>:
  * the window is drawn off-screen without taking the focus, each tab saved as a picture (<file>.bmp,
  * <file>-multiplayer.bmp, <file>-logging.bmp), then answered with DR_PRELAUNCH_SHOT_ACTION (play or quit).
@@ -57,34 +57,6 @@ static void pl_load(void)
         snprintf(g_val[i], MAX_PATH, "%s", is_off(g_val[i]) ? "off" : "on");
     }
     memcpy(g_start, g_val, sizeof g_val);
-}
-
-/* key=value in the text of settings.ini: the last active line of that key gets the value, or a line is added */
-static void ini_put(char *buf, size_t cap, const char *key, const char *val)
-{
-    size_t kl = strlen(key);
-    char *hit = NULL, *hit_end = NULL;
-    for (char *l = buf; *l; ) {
-        char *e = strchr(l, '\n'); char *next = e ? e + 1 : l + strlen(l);
-        char *v = l; while (*v == ' ' || *v == '\t') v++;
-        if (!_strnicmp(v, key, kl)) {
-            char *q = v + kl; while (*q == ' ' || *q == '\t') q++;
-            if (*q == '=') { hit = l; hit_end = e ? (e > l && e[-1] == '\r' ? e - 1 : e) : next; }
-        }
-        l = next;
-    }
-    char line[MAX_PATH + 64]; snprintf(line, sizeof line, "%s=%s", key, val);
-    size_t n = strlen(buf), ln = strlen(line);
-    if (hit) {
-        size_t old = (size_t)(hit_end - hit);
-        if (n - old + ln + 1 > cap) return;
-        memmove(hit + ln, hit_end, n - (size_t)(hit_end - buf) + 1);
-        memcpy(hit, line, ln);
-    } else {
-        if (n + ln + 5 > cap) return;
-        if (n && buf[n - 1] != '\n') { strcat(buf, "\r\n"); }
-        strcat(buf, line); strcat(buf, "\r\n");
-    }
 }
 
 /* only the keys changed in the window; TRUE when the file was written (or nothing had to be) */
@@ -654,9 +626,9 @@ void prelaunch_run(void)
     GetEnvironmentVariableA("DR_PRELAUNCH_SHOT", g_shot, sizeof g_shot);
     pl_load();
     if (!g_shot[0]) {
-        if (g_test) { dr_log("prelaunch: skipped (test run)"); return; }
+        if (arg_has(cmd, "-nolauncher") || strstr(cmd, "+connect_lobby") || g_args.action) { dr_log("prelaunch: skipped (command line)"); return; }
         BOOL shift = (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0, forced = arg_has(cmd, "-launcher");
-        if (arg_has(cmd, "-nolauncher") || strstr(cmd, "+connect_lobby")) { dr_log("prelaunch: skipped (command line)"); return; }
+        if (g_test) { dr_log("prelaunch: skipped (test run)"); return; }
         if (is_off(g_val[K_LAUNCHER]) && !shift && !forced) { dr_log("prelaunch: skipped (launcher=off; hold Shift at start or use -launcher to see it)"); return; }
         g_shift_shown = is_off(g_val[K_LAUNCHER]) && (shift || forced);
     } else apply_test_set();

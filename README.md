@@ -116,7 +116,50 @@ forwarding: all traffic goes through Steam's relay network.
    to start Spacewar.)
 5. The race works as over LAN; with internet latency the other cars are shown where their last update put
    them (Death Rally sends each car's position every frame). If a player's connection is lost, the others see
-   
+   "Multiplayer connection lost" and are back in the Steam menu.
+
+## Command line (0.6; for launchers such as TwoFly)
+
+These switches work on the one-file `DeathRally.exe` and on `dr.exe` of the Steam game with the mod installed
+(the mod's SDL.dll reads them). With `+connect`, `+connect_lobby` or `-host` the settings window and the
+intro are skipped and the game goes by itself through **Multiplayer Race** to the waiting room. If that fails
+(no answer, Steam not running, a wrong password, Esc in the waiting room), you are on the normal multiplayer
+screen and the reason is in `dr-online.log`.
+
+| Switch | What it does |
+|---|---|
+| `+connect <ip or name>[:port]` | Join the LAN game hosted at that address (port default 20480). Sent straight to the host (UDP), no broadcast needed, so it also works over a VPN or across subnets. |
+| `+connect_lobby <lobby id>` | Join a Steam game, as if its invite was accepted (also what Steam passes when an invite starts the game). |
+| `-host lan` / `-host steam` | Host a LAN or Steam game; waits in the waiting room (Enter starts, as usual). |
+| `-name <driver>` | The driver's name (up to 10 characters), no name dialog. Face and car colour are the last ones chosen in multiplayer. Without `-name` the name of the last multiplayer game is used; the very first time the name dialog is shown. |
+| `-races <1-9>` | Host: number of races (default 3). |
+| `-money <100-1000000>` | Host: start money (default: the game's multiplayer setting). |
+| `-weapons on\|off` | Host: weapons (default on). |
+| `-tracks <t1,t2,...>\|random` | Host: the tracks in order, by number 0-17 or name (`-tracks 3,7,1` or `-tracks "Rock Zone,Suburbia"`); the rest is random. |
+| `-who all\|friends\|private` | Steam host: who can find the game: everybody (lobby browser, default), Steam friends only, or only people you invite (F2). Ignored for LAN. |
+| `-password <pw>` | Host: the game needs this password (1-63 characters). Join: the password to send. The lobby browser and the LAN list mark such games with `[pw]`; Steam lobbies and LAN adverts carry `pw=1` / a locked flag. Passwords are never written to a log. |
+| `--update-only` | Only update the mod, then exit: no game, no window, no message boxes. |
+
+Examples:
+
+    DeathRally.exe -host lan -name Max -races 4 -money 2000 -weapons off -tracks 3,7,1 -password secret
+    DeathRally.exe +connect 192.168.1.20 -name Anna -password secret
+    DeathRally.exe +connect myhost.example.net:20481
+    dr.exe -host steam -name Max -who friends
+    dr.exe +connect_lobby 109775241234567890
+    DeathRally.exe --update-only
+
+`--update-only` exit codes: **0** up to date or updated, **1** the check or download failed, **2** updates are
+off (`update=off`, a `no-update` file, or `DR_NOUPDATE=1`). It adds one `update-only: ...` line to
+`dr-online.log` (profile, or `log_folder=`). For the Steam mod, run `dr.exe --update-only` in the game folder
+(SDL.dll updates itself in the game folder, as at a normal start); `DeathRally.exe --update-only` updates the
+one-file exe (its new version is kept in `<profile>\update\<version>` when the exe cannot be rewritten, and
+used at the next start). The version shown in the main menu, the profile and the update folder are as before.
+
+Notes: dr.exe itself only looks at its first 9 arguments for its own switches (`-window` and so on): put those
+first. Everyone in a game needs the same mod version (0.6 changed the LAN protocol for passwords).
+
+## Build
 
 Windows, PowerShell, [llvm-mingw](https://github.com/mstorsjo/llvm-mingw) (in `mod\tools\llvm-mingw` or
 `$env:LLVM_MINGW`) and the Steam game installed (its files are read, never changed):

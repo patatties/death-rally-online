@@ -24,6 +24,7 @@
 #include <string.h>
 
 #define CASE_DONE 0x43a9b3                    /* main menu: after a case */
+#define MAIN_MENU_CALL 0x43a929               /* main menu: call runMenu(0) (e8 rel32) */
 #define SC_F2 0x3c
 
 static BOOL connected(void) { return IS_MULTIPLAYER && CONNECTION_TYPE == 2; }
@@ -148,6 +149,10 @@ static void message_box(const char *l1, const char *l2)
 
 /* ---------------------------------------------------------------- an invite while the menu runs */
 
+static BOOL g_auto;                            /* a command line join/host (args.c) is still to be done */
+static BOOL g_auto_name;                       /* this connect skips the name dialog */
+static BOOL g_menu_reached;                    /* dr.exe asked for the main menu choice (the intro is over) */
+static int intro_skip(SDL_Event *ev);
 static BOOL g_on_page;                         /* runMenu(2) is running */
 static int g_inject;                           /* 1: Esc down due, 2: Esc up due */
 static BOOL g_injected;                        /* the Esc was ours: the network page handles the invite */
@@ -157,6 +162,7 @@ static BOOL g_injected;                        /* the Esc was ours: the network 
 int lan_inject(void *sdl_event)
 {
     SDL_Event *ev = sdl_event;
+    if (g_auto && !g_menu_reached && intro_skip(ev)) return 1;
     if (!g_inject && g_on_page && !g_injected && net_has_invite() && !net_in_session()) { g_inject = 1; g_injected = TRUE; }
     if (!g_inject) return 0;
     memset(ev, 0, sizeof *ev);
@@ -202,20 +208,65 @@ static void labels(void)
     if (r < 0 || r > 7 || !MENU_ACTIVE(2, r)) MENU_ROW(2) = conn ? 0 : 2;
 }
 
+/* ---------------------------------------------------------------- the driver without the name dialog
+ * A command line join/host (args.c) skips the game's name dialog: the name is -name, or the one used last time;
+ * face and colour are the last ones used in multiplayer (settings.ini mp_name, mp_face, mp_colour, written after
+ * each multiplayer name dialog). What the dialog itself does at its end is done here: the name with a capital
+ * first letter, its width for the menus, and the palette of the chosen colour. */
+#define NAME_WIDTH   (*(int *)0x45fa78)                 /* the name dialog's width of the name (glyph table 0x445892) */
+#define NAME_GLYPHW  ((const uint8_t *)0x445892)
+#define PALETTE_SRC  (*(const uint8_t **)0x45f018)      /* 3 bytes per colour */
+#define setFaceColour ((void (__cdecl *)(float, float, float))0x4189c0)
+
+
+static BOOL driver_preset(void)
+{
+    const char *nm = g_args.name[0] ? g_args.name : setting("mp_name", "");
+    if (!nm[0]) { dr_log("lan: no -name and no driver from an earlier multiplayer game: the name dialog is shown"); return FALSE; }
+    Racer *r = &RACERS[DRIVER_ID];
+    memset(r->name, 0, sizeof r->name);
+    for (int i = 0, k = 0; nm[i] && k < DR_NAME_MAX; i++) if (nm[i] >= 32 && nm[i] <= 126) r->name[k++] = nm[i];
+    if (r->name[0] >= 'a' && r->name[0] <= 'z') r->name[0] -= 32;     /* as the dialog does */
+    const char *f = setting("mp_face", NULL), *c = setting("mp_colour", NULL);
+    if (f) r->face = atoi(f);
+    if (c) r->color = atoi(c);                         /* as the dialog leaves it; lan_connect then restores it, as after the dialog */
+    int w = 0; for (const char *s = r->name; *s; s++) w += NAME_GLYPHW[(uint8_t)*s];
+    NAME_WIDTH = w;
+    if (PALETTE_SRC && r->color >= 0 && r->color < 256) {
+        const uint8_t *p = PALETTE_SRC + r->color * 3;
+        setFaceColour((float)p[0], (float)p[1], (float)p[2]);
+    }
+    dr_log("lan: driver '%s' from the %s (face %d, colour %d): no name dialog", r->name, g_args.name[0] ? "command line" : "last game", r->face, r->color);
+    return TRUE;
+}
+
+static void driver_save(void)          /* after the multiplayer name dialog: for the next command line join/host */
+{
+    const Racer *r = &RACERS[DRIVER_ID];
+    char v[16];
+    if (strcmp(setting("mp_name", ""), r->name)) setting_save("mp_name", r->name);
+    snprintf(v, sizeof v, "%d", r->face); if (strcmp(setting("mp_face", ""), v)) setting_save("mp_face", v);
+    snprintf(v, sizeof v, "%d", r->color); if (strcmp(setting("mp_colour", ""), v)) setting_save("mp_colour", v);
+}
+
 static BOOL lan_connect(int mode)
 {
     drawMenu(2, 0);
     if (!net_open(mode)) {
         const char *why = mode == NET_STEAM ? steam_unavailable() : NULL;
         char line[64]; snprintf(line, sizeof line, "%s", why ? why : "No free network port!");
+        dr_log("lan: cannot open %s: %s", mode == NET_STEAM ? "Steam" : "the LAN", why ? why : "no free network port");
         message_box(mode == NET_STEAM ? "Steam is not available:" : line, mode == NET_STEAM ? line : "Press any key to continue.");
         return FALSE;
     }
     int colour = RACERS[DRIVER_ID].color;
-    if (!nameDialog(0)) return FALSE;
-    initDrivers();
+    BOOL preset = g_auto_name && driver_preset();
+    if (!preset && !nameDialog(0)) return FALSE;
+    if (!preset) driver_save();                         /* name, face and colour as the dialog left them */
+    initDrivers();                                      /* keeps name, face and colour */
     RACERS[DRIVER_ID].color = colour;
     afterNameSetup();
+    dr_dbg("lan: driver '%s' face %d colour %d", RACERS[DRIVER_ID].name, RACERS[DRIVER_ID].face, RACERS[DRIVER_ID].color);
     if (!net_init()) { message_box("No free network port!", "Press any key to continue."); return FALSE; }
     net_set_name(RACERS[DRIVER_ID].name);
     net_lobby(TRUE);
@@ -311,6 +362,10 @@ static void settings_labels(const NetSettings *s)
     for (int i = 0; i < 5; i++) MENU_ACTIVE(4, i) = 1;
 }
 
+static int g_who = WHO_ALL;                /* the Steam lobby of the game we host: -who */
+static int g_fixed_tracks;                 /* a command line -host with -tracks: the first n are given */
+static uint8_t g_fixed[9];
+
 static void pick_tracks(NetSettings *s)
 {
     char v[64] = "";
@@ -320,7 +375,8 @@ static void pick_tracks(NetSettings *s)
         return;
     }
     srand(GetTickCount());
-    for (int i = 0; i < 9; i++) {
+    for (int i = 0; i < 9; i++) {              /* -tracks first (a track may repeat there), then random ones not used yet */
+        if (i < g_fixed_tracks) { s->tracks[i] = g_fixed[i]; continue; }
         int t, again;
         do { t = rand() % 18; again = 0; for (int k = 0; k < i && k < 18; k++) if (s->tracks[k] == t) again = 1; } while (again);
         s->tracks[i] = (uint8_t)t;
@@ -347,7 +403,10 @@ static BOOL host_wait(NetSettings *s)
             redraw(FALSE);
             const int x = 100, y = 104;
             box(x, y, 440, 256);
-            snprintf(line, sizeof line, "%s's game%s", RACERS[DRIVER_ID].name, steam ? " (public Steam game)" : ""); text(TRUE, x + 20, y + 16, line);
+            snprintf(line, sizeof line, "%s's game%s%s", RACERS[DRIVER_ID].name,
+                     !steam ? "" : g_who == WHO_FRIENDS ? " (Steam, friends only)" : g_who == WHO_PRIVATE ? " (Steam, invites only)" : " (public Steam game)",
+                     net_host_locked() ? ", password" : "");
+            text(TRUE, x + 20, y + 16, line);
             snprintf(line, sizeof line, "%d race(s), money $%d, weapons %s", s->races, s->money, s->weapons ? "on" : "off");
             text(FALSE, x + 20, y + 36, line);
             text(FALSE, x + 20, y + 52, "Players:");
@@ -423,8 +482,11 @@ static BOOL join_wait(const NetGame *g)
         int st = net_join_state();
         if (st == NJ_STARTED) break;
         if (st == NJ_CLOSED || (st == NJ_ASKING && GetTickCount() - t0 > ask)) {
+            int why = st == NJ_CLOSED ? net_join_refused() : NJR_NONE;
             net_join_leave();
-            message_box(st == NJ_ASKING ? "No answer from the host." : "Game closed or full.", "Press any key to continue.");
+            const char *l1 = st == NJ_ASKING || why == NJR_SILENT ? "No answer from the host." : why == NJR_PASSWORD ? (g_args.password[0] ? "Wrong password." : "This game needs a password.") : "Game closed or full.";
+            dr_log("lan: joining %s's game failed: %s%s", host_of(g), l1, why == NJR_PASSWORD ? " (start with -password <pw>)" : "");
+            message_box(l1, "Press any key to continue.");
             return FALSE;
         }
         int n = net_members(m);
@@ -471,7 +533,8 @@ static void game_row(int x, int y, const NetGame *g, int i, BOOL sel, BOOL steam
     char s[64];
     snprintf(s, sizeof s, "%s%d.", sel ? "> " : "  ", i + 1);
     col(white, x + 20, y, x + 54, s);
-    col(white, x + 56, y, x + 168, host_of(g));
+    char hn[48]; snprintf(hn, sizeof hn, "%s%s", g->locked ? "[pw] " : "", host_of(g));   /* a -password game */
+    col(white, x + 56, y, x + 168, hn);
     char where[24] = "";
     if (g->invite) snprintf(where, sizeof where, "(invite)");
     else if (g->cc[0] && g->ping >= 0) snprintf(where, sizeof where, "%s %d ms", g->cc, g->ping);
@@ -600,9 +663,119 @@ static void invite_check(void)
     join_game(TRUE);
 }
 
+/* ---------------------------------------------------------------- the command line: join or host at start
+ * (+connect, +connect_lobby, -host; args.c). The main menu picks Multiplayer Race by itself (main_run_menu), then
+ * this does what the player would do on the network page. Whatever fails (no answer, no Steam, a wrong password,
+ * Esc in the waiting room) ends on the normal network page, with the reason in the log. */
+
+static void auto_host(void)
+{
+    BOOL steam = g_args.host_steam;
+    if (!lan_connect(steam ? NET_STEAM : NET_LAN)) { dr_log("lan: -host %s: not connected; the network page instead", steam ? "steam" : "lan"); return; }
+    NetSettings s; memset(&s, 0, sizeof s);
+    s.races = (uint8_t)(g_args.races > 0 ? g_args.races : 3);
+    s.money = g_args.money > 0 ? g_args.money : MP_MONEY >= 100 ? MP_MONEY : 1000;
+    s.weapons = (uint8_t)(g_args.weapons >= 0 ? g_args.weapons : 1);
+    g_fixed_tracks = g_args.ntracks; memcpy(g_fixed, g_args.tracks, sizeof g_fixed);
+    g_who = steam ? g_args.who : WHO_ALL;
+    if (!steam && g_args.who != WHO_ALL) dr_log("lan: -who is for Steam games, ignored for a LAN game");
+    if (steam) steam_lobby_type(g_who);
+    net_host_password(g_args.password);
+    dr_log("lan: -host %s: %d race(s), $%d, weapons %s, tracks %s%s%s", steam ? "steam" : "lan", s.races, s.money, s.weapons ? "on" : "off",
+           g_fixed_tracks ? "given" : "random", steam ? (g_who == WHO_FRIENDS ? ", friends only" : g_who == WHO_PRIVATE ? ", private" : ", public") : "",
+           g_args.password[0] ? ", password set" : "");
+    if (!host_wait(&s)) dr_log("lan: -host: the waiting room was closed; the network page instead");
+    g_fixed_tracks = 0; g_who = WHO_ALL;
+    if (steam) steam_lobby_type(WHO_ALL);
+    net_host_password(NULL);                     /* games hosted later from the menu are open again */
+}
+
+static void auto_connect(void)
+{
+    if (!lan_connect(NET_LAN)) { dr_log("lan: +connect: not connected to the LAN; the network page instead"); return; }
+    NetGame g; memset(&g, 0, sizeof g);
+    if (!net_resolve(g_args.target, g_args.port, &g.addr)) {
+        dr_log("lan: +connect %s: the address cannot be resolved; the network page instead", g_args.target);
+        message_box("Host not found:", g_args.target);
+        return;
+    }
+    g.open = 1; g.ping = -1;
+    snprintf(g.persona, sizeof g.persona, "%s", g_args.target);
+    snprintf(g.version, sizeof g.version, "%s", DR_VERSION);
+    dr_log("lan: +connect: asking %s:%u (UDP, direct)", g_args.target, g_args.port);
+    if (!join_wait(&g)) dr_log("lan: +connect %s:%u: not joined; the network page instead", g_args.target, g_args.port);
+}
+
+static void auto_lobby(void)
+{
+    if (!lan_connect(NET_STEAM)) { dr_log("lan: +connect_lobby: Steam is not available; the network page instead"); return; }
+    steam_join_lobby(g_args.lobby);
+    redraw(FALSE);
+    box(0x46, 0xc6, 0x1e2, 0x58);
+    big_text("Looking up the Steam game...", 81, 208, g_right);
+    text(FALSE, 81, 244, "ESC cancels.");
+    presentScreen();
+    flush_keys();
+    DWORD t0 = GetTickCount();
+    const char *why = NULL;
+    for (;;) {
+        menuIdle();
+        if (net_has_invite()) break;
+        if ((why = steam_join_lobby_failed()) != NULL) break;
+        if (GetTickCount() - t0 > 20000) { why = "no answer from Steam"; break; }
+        if (getScanCode() == SC_ESC) { why = "cancelled (Esc)"; break; }
+    }
+    flush_keys();
+    if (!net_has_invite()) {
+        dr_log("lan: +connect_lobby %llu: %s; the network page instead", (unsigned long long)g_args.lobby, why);
+        message_box("Steam game not found.", "Press any key to continue.");
+        return;
+    }
+    join_game(TRUE);                             /* the game, else the lobby browser */
+}
+
+static void auto_run(void)
+{
+    g_auto = FALSE;
+    g_auto_name = TRUE;
+    if (g_args.action == ARG_HOST) auto_host();
+    else if (g_args.action == ARG_CONNECT) auto_connect();
+    else if (g_args.action == ARG_LOBBY) auto_lobby();
+    g_auto_name = FALSE;
+}
+
+/* dr.exe's main menu asks runMenu(0) for the player's choice (call at 0x43a929): with a join/host on the command
+ * line the first answer is Multiplayer Race (1), without showing the menu */
+static int __cdecl main_run_menu(int menu)
+{
+    static BOOL once;
+    g_menu_reached = TRUE;
+    if (g_auto && !once) {
+        once = TRUE;
+        dr_log("lan: command line %s: Multiplayer Race", g_args.action == ARG_HOST ? "host" : "join");
+        return 1;
+    }
+    return runMenu(menu);
+}
+
+/* the intro, while a command line join/host waits for the main menu: an Esc now and then skips it */
+static int intro_skip(SDL_Event *ev)
+{
+    static DWORD first, last; static int phase;
+    DWORD now = GetTickCount();
+    if (!first) first = now;
+    if (phase == 0 && (now - first < 1000 || now - last < 600)) return 0;
+    memset(ev, 0, sizeof *ev);
+    ev->key.type = phase == 0 ? SDL_KEYDOWN : SDL_KEYUP; ev->key.state = phase == 0;
+    ev->key.keysym.sym = 27; ev->key.keysym.scancode = SC_ESC;
+    if (phase == 0) { ev->key.keysym.unicode = 27; phase = 1; } else { phase = 0; last = now; }
+    return 1;
+}
+
 void __cdecl lan_menu(void)
 {
     dr_log("lan: Multiplayer Race -> network page");
+    if (g_auto) auto_run();
     for (;;) {
         NETGAME_LEAVE = 0;
         invite_check();
@@ -661,7 +834,10 @@ static void poke(uintptr_t at, const void *src, size_t n)
 /* multiplayer is on unless settings.ini says multiplayer=off */
 void lan_hook(void)
 {
-    if (!strcmp(setting("multiplayer", "on"), "off")) { dr_log("lan: multiplayer off (settings.ini)"); return; }
+    if (!strcmp(setting("multiplayer", "on"), "off")) {
+        dr_log("lan: multiplayer off (settings.ini)%s", g_args.action ? ": the command line join/host is ignored" : "");
+        return;
+    }
     if (!bytes_are(0x42f4f1, "c6 05 f1 57 44 00 00") || !bytes_are(0x439da0, "c6 05 f1 57 44 00 00") ||
         !bytes_are(0x43a7ae, "c6 05 f1 57 44 00 00") || !bytes_are(0x43abd4, "b3 a9 43 00")) {
         dr_log("lan: dr.exe is not the expected build, multiplayer off");
@@ -677,4 +853,42 @@ void lan_hook(void)
     uint32_t c = (uint32_t)(uintptr_t)case_multiplayer;
     poke(0x43abd4, &c, 4);                               /* main menu jump table, case 1 */
     dr_log("lan: Multiplayer Race enabled (LAN and Steam)");
+    net_join_password(g_args.password);                  /* -password: for every join of this run */
+    if (g_args.action) {                                 /* +connect / +connect_lobby / -host: the main menu's choice */
+        const uint8_t *p = (const uint8_t *)MAIN_MENU_CALL;
+        if (p[0] != 0xe8 || MAIN_MENU_CALL + 5 + *(const int32_t *)(p + 1) != (uintptr_t)runMenu) {
+            dr_log("lan: the main menu's runMenu call is not where expected: the command line join/host is ignored");
+            return;
+        }
+        uint8_t call[5] = { 0xe8 };
+        int32_t rel = (int32_t)((uintptr_t)main_run_menu - (MAIN_MENU_CALL + 5));
+        memcpy(call + 1, &rel, 4);
+        poke(MAIN_MENU_CALL, call, 5);
+        g_auto = TRUE;
+    }
+}
+
+/* dr.exe's main(argc, argv) keeps only argv[0..9] (0x45ea20) but all of argc (0x45ea0c): its own switch lookup
+ * (0x43abf0) then reads past the copy and crashes when there are more than 9 arguments, which a launcher's
+ * command line (+connect, -host ... -password ...) easily has. argc is cut to 10 there: dr.exe's own switches
+ * (-window and so on) count only among the first 9 arguments; ours (args.c) are read from the full line. */
+static void __attribute__((naked)) main_argc(void)
+{
+    __asm__ volatile(
+        "movl 8(%esp), %eax\n\t"           /* main's argc (above our return address and main's) */
+        "cmpl $10, %eax\n\t"
+        "jle 1f\n\t"
+        "movl $10, %eax\n"
+        "1:\n\t"
+        "movl %eax, 0x45ea0c\n\t"
+        "ret");
+}
+
+void args_hook(void)
+{
+    if (!bytes_are(0x43ace0, "8b 44 24 04 a3 0c ea 45 00")) { dr_log("args: dr.exe is not the expected build, argc not limited"); return; }
+    uint8_t c[9] = { 0xe8, 0, 0, 0, 0, 0x90, 0x90, 0x90, 0x90 };
+    int32_t rel = (int32_t)((uintptr_t)main_argc - (0x43ace0 + 5));
+    memcpy(c + 1, &rel, 4);
+    poke(0x43ace0, c, sizeof c);
 }

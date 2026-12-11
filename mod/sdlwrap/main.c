@@ -60,6 +60,54 @@ const char *setting(const char *key, const char *def)
     return def;
 }
 
+/* key=value in the text of settings.ini: the last active line of that key gets the value, or a line is added */
+void ini_put(char *buf, size_t cap, const char *key, const char *val)
+{
+    size_t kl = strlen(key);
+    char *hit = NULL, *hit_end = NULL;
+    for (char *l = buf; *l; ) {
+        char *e = strchr(l, '\n'); char *next = e ? e + 1 : l + strlen(l);
+        char *v = l; while (*v == ' ' || *v == '\t') v++;
+        if (!_strnicmp(v, key, kl)) {
+            char *q = v + kl; while (*q == ' ' || *q == '\t') q++;
+            if (*q == '=') { hit = l; hit_end = e ? (e > l && e[-1] == '\r' ? e - 1 : e) : next; }
+        }
+        l = next;
+    }
+    char line[MAX_PATH + 64]; snprintf(line, sizeof line, "%s=%s", key, val);
+    size_t n = strlen(buf), ln = strlen(line);
+    if (hit) {
+        size_t old = (size_t)(hit_end - hit);
+        if (n - old + ln + 1 > cap) return;
+        memmove(hit + ln, hit_end, n - (size_t)(hit_end - buf) + 1);
+        memcpy(hit, line, ln);
+    } else {
+        if (n + ln + 5 > cap) return;
+        if (n && buf[n - 1] != '\n') { strcat(buf, "\r\n"); }
+        strcat(buf, line); strcat(buf, "\r\n");
+    }
+}
+
+/* one key of settings.ini written by the game itself (the multiplayer driver, lan.c), then the file read again */
+BOOL setting_save(const char *key, const char *val)
+{
+    char path[MAX_PATH], tmp[MAX_PATH + 8];
+    snprintf(path, sizeof path, "%s\\settings.ini", g_profile);
+    static char buf[8192]; size_t n = 0;
+    FILE *f = fopen(path, "rb");
+    if (f) { n = fread(buf, 1, sizeof buf - 1, f); fclose(f); }
+    buf[n] = 0;
+    ini_put(buf, sizeof buf, key, val);
+    snprintf(tmp, sizeof tmp, "%s.new", path);
+    f = fopen(tmp, "wb");
+    BOOL ok = f && fwrite(buf, 1, strlen(buf), f) == strlen(buf);
+    if (f) ok = !fclose(f) && ok;
+    if (!ok || !MoveFileExA(tmp, path, MOVEFILE_REPLACE_EXISTING)) { DeleteFileA(tmp); dr_log("settings: could not write %s", path); return FALSE; }
+    settings_reload(NULL);
+    if (DR_DEBUG_ON && !setting("perf_log", NULL)) settings_reload("perf_log=on");   /* as late_init has it */
+    return TRUE;
+}
+
 /* the scaling lines of the settings.ini we write (a new file, and the migration below) */
 #define SCALING_HELP \
     "# scaling: scale2x (4:3, default: the pixel art doubled the way it should look - Scale2x/EPX,\r\n" \
@@ -185,6 +233,8 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID res)
     dr_log("Death Rally Online %s, game folder %s, profile %s%s%s", DR_VERSION, g_game_dir, g_profile,
            g_single ? ", one-file build" : "", g_test ? ", TEST MODE" : "");
     load_settings();
+    args_parse();                   /* the command line switches (args.c) */
+    g_log_append = g_args.update_only;
     log_open();                     /* log_level / log_folder from settings.ini; the lines above go in first */
     set_dpi_aware();
     profile_hook();                 /* now: dr.exe may read dr.cfg before SDL_Init */
@@ -200,6 +250,11 @@ void late_init(void)
     static BOOL done;
     if (done) return;
     done = TRUE;
+    if (g_args.update_only) {       /* --update-only: the folder install's self-update now, then exit (no window) */
+        int code = update_only();
+        log_close(FALSE);
+        ExitProcess((UINT)code);
+    }
     prelaunch_run();
     settings_reload(NULL);
     log_apply();
@@ -215,5 +270,6 @@ void late_init(void)
     }
     overlay_hook();
     scale_hook();
+    args_hook();
     lan_hook();
 }

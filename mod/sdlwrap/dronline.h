@@ -62,6 +62,29 @@ void settings_reload(const char *extra);       /* settings.ini read again (+ ext
 void dr_mkdirs(const char *path);               /* creates the parent folders of path */
 void late_init(void);                           /* SDL_Init: pre-launcher, then the hooks that read settings */
 
+BOOL setting_save(const char *key, const char *val);   /* settings.ini: key=value written (in place) and read again */
+void ini_put(char *buf, size_t cap, const char *key, const char *val);   /* key=value into the text of an ini file */
+
+/* ---- args.c: command line switches (+connect, +connect_lobby, -host ..., --update-only; README) */
+enum { ARG_NONE, ARG_CONNECT, ARG_LOBBY, ARG_HOST };
+enum { WHO_ALL, WHO_FRIENDS, WHO_PRIVATE };
+#define DR_NAME_MAX 10                  /* the game's name dialog takes 10 characters */
+typedef struct {
+    int action;                         /* ARG_* */
+    BOOL host_steam;                    /* -host steam (else lan) */
+    char target[64]; uint16_t port;     /* +connect */
+    unsigned long long lobby;           /* +connect_lobby */
+    char name[16];                      /* -name ("" not given) */
+    int races, money, weapons;          /* -1: not given */
+    uint8_t tracks[9]; int ntracks;     /* -tracks (0: random) */
+    int who;                            /* WHO_* (Steam lobby type) */
+    char password[64];                  /* -password ("" none); never logged */
+    BOOL update_only;                   /* --update-only */
+} DrArgs;
+extern DrArgs g_args;
+void args_parse(void);
+void args_hook(void);                  /* lan.c: dr.exe keeps at most 10 arguments */
+
 /* ---- log.c: dr-online.log (log_level, log_folder, log_copy_to in settings.ini) */
 enum { LOG_OFF, LOG_NORMAL, LOG_DEBUG };
 extern int g_log_level;
@@ -73,6 +96,7 @@ void log_open(void);                            /* DllMain, after the settings: 
 void log_apply(void);                           /* after the pre-launcher: level, folder and copying again */
 void log_copy_start(void);
 void log_close(BOOL process_exit);              /* DLL_PROCESS_DETACH: last lines, last copy */
+extern BOOL g_log_append;                       /* --update-only: add to dr-online.log, do not start a new one */
 int log_level_of(const char *v);                /* "off"/"normal"/"debug" (0/1/2) -> LOG_*, -1 unknown */
 BOOL log_copy_dir(const char *dir, char out[MAX_PATH]);   /* <dir>\<COMPUTERNAME>, FALSE: cannot write there */
 const char *log_path(void);
@@ -117,5 +141,6 @@ int lan_inject(void *sdl_event);                /* a key of ours (an accepted St
 
 /* ---- update.c: self-update of a folder install */
 void update_start(void);
+int update_only(void);                          /* --update-only: the check now, 0 current/updated, 1 failed, 2 off */
 void steam_dll_check(void);
 #endif

@@ -49,7 +49,7 @@ typedef struct { uint8_t data[512]; } PingLocation;   /* SteamNetworkPingLocatio
 _Static_assert(sizeof(NetIdentity) == 136, "SteamNetworkingIdentity size");
 _Static_assert(offsetof(NetMessage, peer) == 12, "SteamNetworkingMessage_t layout (32-bit)");
 
-enum { CB_LOBBY_JOIN_REQ = 333, CB_RICH_JOIN_REQ = 337, CB_LOBBY_MATCH_LIST = 510, CB_LOBBY_CREATED = 513, CB_CALL_DONE = 703,
+enum { CB_LOBBY_JOIN_REQ = 333, CB_RICH_JOIN_REQ = 337, CB_LOBBY_ENTER = 504, CB_LOBBY_MATCH_LIST = 510, CB_LOBBY_CREATED = 513, CB_CALL_DONE = 703,
        CB_MSG_SESSION_REQUEST = 1251, CB_MSG_SESSION_FAILED = 1252 };
 #define ID_STEAMID 16                 /* k_ESteamNetworkingIdentityType_SteamID */
 #define SEND_UNRELIABLE (1 | 32)      /* k_nSteamNetworkingSend_UnreliableNoNagle | AutoRestartBrokenSession */
@@ -63,6 +63,8 @@ static struct {
     BOOL want_host, want_list; char kv[640]; char status[96]; BOOL status_dirty;
     char list_ver[32];                               /* the version the browser lists (the smoke test: its own) */
     BOOL smoke_seen;                                 /* the smoke test found its own lobby in the list */
+    int who;                                         /* -who: WHO_ALL (public lobby), WHO_FRIENDS, WHO_PRIVATE */
+    uint64_t join_lobby, join_call; BOOL join_pending; DWORD join_t0; char join_fail[96];   /* +connect_lobby */
     /* the Steam thread's state */
     uint64_t lobby, lobby_call, list_call; DWORD last_list; char kv_set[640]; BOOL loc_set;
     NetGame list[MAX_LIST]; int nlist;               /* last lobby list (for names) */
@@ -86,6 +88,7 @@ static struct {
     void (SAPI *InviteDialog)(void *, uint64_t);
     void *(SAPI *MM)(void);
     uint64_t (SAPI *CreateLobby)(void *, int, int);
+    uint64_t (SAPI *JoinLobby)(void *, uint64_t);
     void (SAPI *LeaveLobby)(void *, uint64_t);
     bool (SAPI *SetLobbyData)(void *, uint64_t, const char *, const char *);
     bool (SAPI *SetLobbyJoinable)(void *, uint64_t, bool);
@@ -129,6 +132,9 @@ static NetIdentity identity(uint64_t sid)
     return id;
 }
 
+static int lobby_type(void) { return st.who == WHO_FRIENDS ? 1 : st.who == WHO_PRIVATE ? 0 : 2; }   /* k_ELobbyType */
+static const char *who_name(void) { return st.who == WHO_FRIENDS ? "friends-only" : st.who == WHO_PRIVATE ? "private" : "public"; }
+
 /* a lobby described by key lookups -> a game of the browser; FALSE: not ours / another version */
 typedef const char *(*KeyFn)(void *ctx, const char *key);
 static BOOL game_of(KeyFn get, void *ctx, uint64_t lobby, NetGame *g)
@@ -151,6 +157,7 @@ static BOOL game_of(KeyFn get, void *ctx, uint64_t lobby, NetGame *g)
     g->money = atoi(get(ctx, "money") ? get(ctx, "money") : "0");
     g->weapons = (uint8_t)atoi(get(ctx, "weapons") ? get(ctx, "weapons") : "0");
     g->racing = get(ctx, "state") && !strcmp(get(ctx, "state"), "racing");
+    g->locked = get(ctx, "pw") && !strcmp(get(ctx, "pw"), "1");
     const char *cc = get(ctx, "cc");
     if (cc && strlen(cc) == 2) { g->cc[0] = cc[0]; g->cc[1] = cc[1]; }
     g->ping = -1;
@@ -269,8 +276,10 @@ static void real_callbacks(void)
                     if (cc) st.SetLobbyData(st.mm, st.lobby, "cc", cc);
                     st.kv_set[0] = 0; st.loc_set = FALSE;
                     snprintf(v, sizeof v, "+connect_lobby %llu", (unsigned long long)st.lobby);
-                    st.SetRichPresence(st.friends, "connect", v);
-                    dr_log("steam: lobby created (public: in the lobby browser of everyone with version %s)", DR_VERSION);
+                    if (st.who != WHO_PRIVATE) st.SetRichPresence(st.friends, "connect", v);   /* private: invites only */
+                    if (st.who == WHO_ALL) dr_log("steam: lobby created (public: in the lobby browser of everyone with version %s)", DR_VERSION);
+                    else dr_log("steam: lobby created (%s: not in the lobby browser; %s)", who_name(),
+                                st.who == WHO_FRIENDS ? "friends join through Steam's friends list or an invite" : "only by invite, F2");
                     if (!st.want_host) { st.LeaveLobby(st.mm, st.lobby); st.lobby = 0; }
                 } else dr_log("steam: creating the lobby failed");
             } else if (call && call == st.list_call) {
@@ -291,6 +300,22 @@ static void real_callbacks(void)
                     static int last = -1;
                     if ((int)count != last) dr_log("steam: lobby list: %u lobbies of version %s, %d listed", (unsigned)(last = (int)count), DR_VERSION, nlist);
                 } else dr_log("steam: lobby list request failed");
+            } else if (call && call == st.join_call) {      /* +connect_lobby: entered the lobby (LobbyEnter_t) */
+                uint8_t res[24]; bool bad = true;
+                st.join_call = 0;
+                uint32_t resp = 0;
+                if (st.MDCallResult(st.pipe, call, res, sizeof res, CB_LOBBY_ENTER, &bad) && !bad) memcpy(&resp, res + 16, 4);
+                uint64_t l = st.join_lobby;
+                NetGame g;
+                if (resp != 1) snprintf(st.join_fail, sizeof st.join_fail, "Steam did not let us into lobby %llu (response %u)", (unsigned long long)l, resp);
+                else if (!game_of(ld, &l, l, &g)) {
+                    const char *ver = ld(&l, "ver");
+                    snprintf(st.join_fail, sizeof st.join_fail, ver ? "the lobby is a game of version %s (we are %s)" : "the lobby is not a Death Rally Online game", ver ? ver : "", DR_VERSION);
+                } else { join_host = g.addr.sid; join_lobby = l; }
+                st.LeaveLobby(st.mm, l);        /* our own handshake with the host does the rest (as for invites) */
+                st.join_pending = FALSE;
+                if (st.join_fail[0]) dr_log("steam: +connect_lobby: %s", st.join_fail);
+                else dr_log("steam: +connect_lobby: lobby found, asking its host");
             }
         } else if (cb.id == CB_MSG_SESSION_REQUEST) {
             NetIdentity *id = (NetIdentity *)cb.param;
@@ -329,8 +354,17 @@ static void real_step(void)
     real_callbacks();
     DWORD now = GetTickCount();
     if (st.want_host && !st.lobby && !st.lobby_call) {
-        st.lobby_call = st.CreateLobby(st.mm, 2 /* k_ELobbyTypePublic */, 4);
-        dr_log("steam: creating a public lobby");
+        st.lobby_call = st.CreateLobby(st.mm, lobby_type(), 4);
+        dr_log("steam: creating a %s lobby", who_name());
+    }
+    if (st.join_pending && !st.join_call) {               /* +connect_lobby: enter it to read who hosts it */
+        if (!st.JoinLobby) { snprintf(st.join_fail, sizeof st.join_fail, "this steam_api.dll cannot join lobbies"); st.join_pending = FALSE; }
+        else { st.join_call = st.JoinLobby(st.mm, st.join_lobby); st.join_t0 = now; dr_log("steam: +connect_lobby: looking up lobby %llu", (unsigned long long)st.join_lobby); }
+    }
+    if (st.join_pending && st.join_call && now - st.join_t0 > 15000) {
+        st.join_call = 0; st.join_pending = FALSE;
+        snprintf(st.join_fail, sizeof st.join_fail, "no answer from Steam about lobby %llu", (unsigned long long)st.join_lobby);
+        dr_log("steam: +connect_lobby: %s", st.join_fail);
     }
     if (!st.want_host && st.lobby) {
         st.LeaveLobby(st.mm, st.lobby); st.lobby = 0; st.kv_set[0] = 0;
@@ -408,6 +442,7 @@ static BOOL real_start(void)
 #undef SF
     /* optional */
     st.AddCountFilter = (void *)GetProcAddress(st.dll, "SteamAPI_ISteamMatchmaking_AddRequestLobbyListResultCountFilter");
+    st.JoinLobby = (void *)GetProcAddress(st.dll, "SteamAPI_ISteamMatchmaking_JoinLobby");
     st.GetIPCountry = (void *)GetProcAddress(st.dll, "SteamAPI_ISteamUtils_GetIPCountry");
     st.GetLocalPing = (void *)GetProcAddress(st.dll, "SteamAPI_ISteamNetworkingUtils_GetLocalPingLocation");
     st.PingToString = (void *)GetProcAddress(st.dll, "SteamAPI_ISteamNetworkingUtils_ConvertPingLocationToString");
@@ -480,7 +515,7 @@ static void fake_step(void)
         char tmp[MAX_PATH]; snprintf(tmp, sizeof tmp, "%s.tmp", path);
         FILE *f = fopen(tmp, "wb");
         if (f) {
-            fprintf(f, "%ssid=%llu\npersona=%s\ncc=NL\n", st.kv, (unsigned long long)st.me, st.persona);
+            fprintf(f, "%ssid=%llu\npersona=%s\ncc=NL\nwho=%d\n", st.kv, (unsigned long long)st.me, st.persona, st.who);
             fclose(f);
             MoveFileExA(tmp, path, MOVEFILE_REPLACE_EXISTING);
         }
@@ -504,6 +539,7 @@ static void fake_step(void)
                 fread(c.kv, 1, sizeof c.kv - 1, f); fclose(f);
                 NetGame g;
                 if (!game_of(kv_get, &c, 0, &g) || g.addr.sid == st.me) continue;
+                if (kv_get(&c, "who") && atoi(kv_get(&c, "who")) != WHO_ALL) continue;   /* friends-only / private: not listed */
                 g.lobby = g.addr.sid;
                 g.ping = st.lag ? 2 * st.lag + st.jitter : 1;
                 list[n++] = g;
@@ -520,6 +556,23 @@ static void fake_step(void)
             net_steam_join_request(list[0].addr.sid, list[0].lobby);
         }
         EnterCriticalSection(&st.lock);
+    }
+    if (st.join_pending) {                                    /* +connect_lobby: a fake lobby id is its host's id */
+        st.join_pending = FALSE;
+        char p[MAX_PATH]; fake_lobby_path(p, sizeof p, st.join_lobby);
+        KvCtx c; memset(&c, 0, sizeof c);
+        FILE *f = fopen(p, "rb");
+        if (f) { fread(c.kv, 1, sizeof c.kv - 1, f); fclose(f); }
+        NetGame g;
+        if (!f) snprintf(st.join_fail, sizeof st.join_fail, "no lobby %llu (gone, or a wrong id)", (unsigned long long)st.join_lobby);
+        else if (!game_of(kv_get, &c, 0, &g)) snprintf(st.join_fail, sizeof st.join_fail, "the lobby is a game of version %s (we are %s)", kv_get(&c, "ver") ? kv_get(&c, "ver") : "?", DR_VERSION);
+        if (st.join_fail[0]) dr_log("steam(fake): +connect_lobby: %s", st.join_fail);
+        else {
+            dr_log("steam(fake): +connect_lobby: lobby found, asking its host");
+            LeaveCriticalSection(&st.lock);
+            net_steam_join_request(g.addr.sid, st.join_lobby);
+            EnterCriticalSection(&st.lock);
+        }
     }
     if (st.status_dirty) { st.status_dirty = FALSE; dr_log("steam(fake): rich presence '%s'", st.status); }
     /* late datagrams that are due */
@@ -672,6 +725,30 @@ void steam_host(BOOL on)
     st.want_host = on;
     if (!on) st.kv[0] = 0;
     LeaveCriticalSection(&st.lock);
+}
+
+void steam_lobby_type(int who)
+{
+    fake_config();
+    st.who = who == WHO_FRIENDS || who == WHO_PRIVATE ? who : WHO_ALL;
+}
+
+void steam_join_lobby(uint64_t lobby)
+{
+    if (!st.ready) return;
+    EnterCriticalSection(&st.lock);
+    st.join_lobby = lobby; st.join_fail[0] = 0; st.join_call = 0; st.join_pending = TRUE;
+    LeaveCriticalSection(&st.lock);
+}
+
+const char *steam_join_lobby_failed(void)
+{
+    static char why[96];
+    if (!st.ready) return "Steam is not running";
+    EnterCriticalSection(&st.lock);
+    snprintf(why, sizeof why, "%s", st.join_fail);
+    LeaveCriticalSection(&st.lock);
+    return why[0] ? why : NULL;
 }
 
 void steam_lobby_data(const char *kv)
