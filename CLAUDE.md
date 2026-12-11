@@ -1,10 +1,17 @@
 # Instructions for Claude (Death Rally Online)
 
-> **Workspace (2026-12-11): ALWAYS work from `C:\Users\peter\OneDrive\Gamesdev\DeathRally`.** Main repo in
+> **Workspace (2026-12-11): ALWAYS work from the project folder in OneDrive:**
+> - laptop: `C:\Users\peter\OneDrive\Gamesdev\DeathRally`
+> - Gaming-Pc: `C:\Users\patatties\OneDrive\gamesdev\DeathRally`
+>
+> Both are the same synced OneDrive folder (Windows ignores the case difference). Main repo in
 > `...\Gamesdev\DeathRally\DeathRally`, worktrees as siblings `...\Gamesdev\DeathRally\DeathRally-<task>`,
 > screenshots, logs and scratch files in subfolders of `...\Gamesdev\DeathRally\` (e.g. `screenshots\`).
 > Never again put loose files in the OneDrive root or in `OneDrive\VSCode`, and never create files or folders
 > anywhere else in OneDrive.
+> Worktree links are relative (`worktree.useRelativePaths=true`, needs git 2.48+), so the shared `.git` works
+> on both PCs. If a worktree shows as prunable, never `git worktree prune`: run
+> `git worktree repair --relative-paths` from the main repo instead.
 
 Remedy's Death Rally (1996; the free 2009 Windows port, on Steam as "Death Rally (Classic)", app 358270) for
 modern Windows: one portable exe, settings in My Games, and LAN + Steam multiplayer. Remedy's EULA forbids

@@ -1,10 +1,17 @@
 # Instructions for agents (Death Rally Online)
 
-> **Workspace (2026-12-11): ALWAYS work from `C:\Users\peter\OneDrive\Gamesdev\DeathRally`.** Main repo in
+> **Workspace (2026-12-11): ALWAYS work from the project folder in OneDrive:**
+> - laptop: `C:\Users\peter\OneDrive\Gamesdev\DeathRally`
+> - Gaming-Pc: `C:\Users\patatties\OneDrive\gamesdev\DeathRally`
+>
+> Both are the same synced OneDrive folder (Windows ignores the case difference). Main repo in
 > `...\Gamesdev\DeathRally\DeathRally`, worktrees as siblings `...\Gamesdev\DeathRally\DeathRally-<task>`,
 > screenshots, logs and scratch files in subfolders of `...\Gamesdev\DeathRally\` (e.g. `screenshots\`).
 > Never again put loose files in the OneDrive root or in `OneDrive\VSCode`, and never create files or folders
 > anywhere else in OneDrive.
+> Worktree links are relative (`worktree.useRelativePaths=true`, needs git 2.48+), so the shared `.git` works
+> on both PCs. If a worktree shows as prunable, never `git worktree prune`: run
+> `git worktree repair --relative-paths` from the main repo instead.
 
 The same rules as [CLAUDE.md](CLAUDE.md); this file is for agents that read AGENTS.md. Read both
 [goal.md](goal.md) and [to-do.md](to-do.md) before you start, and [docs/research.md](docs/research.md) for
