@@ -1,0 +1,4 @@
+Changed
+- New default scaling: scaling=scale2x (Scale2x/EPX). Every new pixel is a copy of an existing colour: sharp pixel art, no smoothing.
+- Races are doubled once, menus up to 4x. Change it with scale2x_max_race and scale2x_max_menu (2 to 4).
+- An old default scaling line (hq or sharp) in settings.ini moves to scale2x once; values you chose yourself are kept.

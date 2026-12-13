@@ -7,6 +7,9 @@ The single list of open work (see CLAUDE.md). Newest decisions first within each
 - [x] #4 (0.6.0) TwoFly: +connect <ip>[:port], +connect_lobby <id> at start, -host lan|steam with options (-name,
       -races, -money, -weapons, -tracks, -who, -password), --update-only with exit codes 0/1/2; document in README
 
+- [x] #19 English release notes per release (What's new in TwoFly): docs/release-notes/<version>.txt, required by
+      mod\release.ps1 -Publish; notes of v0.1.0 to v0.6.0 rewritten (text only)
+
 ## Waiting for Peter
 
 - [ ] Go for the public repo `patatties/death-rally-online` and the first release v0.1.0

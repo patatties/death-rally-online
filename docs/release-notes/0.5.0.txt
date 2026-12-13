@@ -1,0 +1,3 @@
+New
+- A settings window before the game starts, with Game, Multiplayer and Logging tabs. Hold Shift at start (or use -launcher) to bring it back after you turned it off.
+- Logging: level off, normal or debug, a log folder of your choice, and an optional copy of the logs to another folder (one subfolder per PC).

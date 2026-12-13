@@ -1,0 +1,2 @@
+New
+- LAN multiplayer for 2 to 4 players: host or join a game on your local network from the game's own network menu.

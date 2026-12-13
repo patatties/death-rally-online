@@ -1,0 +1,7 @@
+New
+- Steam multiplayer over the internet, no port forwarding needed (Steam relay, runs as Spacewar, app 480).
+- Lobby browser in "Join An Existing Game": public Steam games with ping and country.
+- Steam invites: invite friends from the game (F2) or join from your friends list.
+
+Changed
+- Smoother network play on LAN and Steam: fewer stalls when packets are lost or late.

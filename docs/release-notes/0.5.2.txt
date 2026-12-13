@@ -1,0 +1,7 @@
+Fixed
+- "Steam Game (steam_api.dll missing)": DeathRally.exe updated from 0.3 never got steam_api.dll. It is now built into the mod and written next to it when missing.
+- Updates now also add new files to DeathRally.exe, not only replace existing ones.
+- Long texts (such as Steam names) no longer run past their box or the screen edge.
+
+Changed
+- The greyed option without Steam now reads "Steam Game (no Steam)".

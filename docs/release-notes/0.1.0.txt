@@ -1,0 +1,6 @@
+New
+- Death Rally (Classic) as one portable DeathRally.exe, or as a mod installed into your own Steam game (install.cmd).
+- Runs on Windows 10/11: DPI aware, borderless full screen.
+- Settings and saved games go to Documents\My Games\Death Rally (per PC), not into the game folder.
+- The mod version is shown small in the bottom right of the main menu.
+- Updates itself at start from the latest release (turn off with update=off in settings.ini).

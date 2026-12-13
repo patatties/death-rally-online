@@ -1,0 +1,4 @@
+New
+- Sharp scaling at any resolution and aspect ratio: 4:3 with black bars, no blurry stretching.
+- settings.ini: scaling=sharp|integer|smooth|stretch, crt=on for a CRT look, window_size= for windowed mode.
+- The window can be resized; the borderless window follows the monitor it is on.

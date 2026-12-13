@@ -82,8 +82,14 @@ if ($Publish) {
     git -C $repo merge-base --is-ancestor $head origin/main
     if ($LASTEXITCODE -ne 0) { throw 'Merge dev into main first: the release is tagged on main' }
     $commit = git -C $repo rev-parse --short HEAD
-    $notes = "Death Rally Online $version ($commit). Mod only, no game files: get Death Rally (Classic) free on Steam, unzip this, run install.cmd (see the README). Installed mods and DeathRally.exe update themselves to it at their next start."
-    gh release create "v$version" $zip --repo $pub --target $head --title "Death Rally Online $version" --notes $notes
+    # What changed for the player comes first (TwoFly shows these notes as plain text under "What's new")
+    $whatsNew = Join-Path $repo "docs\release-notes\$version.txt"
+    if (-not (Test-Path $whatsNew)) { throw "Write docs\release-notes\$version.txt first: what is new, changed and fixed for the player, one short line each, in English" }
+    $notes = ((Get-Content $whatsNew -Raw -Encoding UTF8).Trim()) + "`n`n" +
+        "Install: mod only, no game files. Get Death Rally (Classic) free on Steam, unzip this, run install.cmd (see the README). Installed mods and DeathRally.exe update themselves to it at their next start. Build $commit."
+    $notesFile = Join-Path $env:TEMP "dr-release-notes-$version.txt"
+    [IO.File]::WriteAllText($notesFile, $notes, (New-Object Text.UTF8Encoding $false))
+    gh release create "v$version" $zip --repo $pub --target $head --title "Death Rally Online $version" --notes-file $notesFile
     if ($LASTEXITCODE -ne 0) { throw 'publishing the release failed' }
     "published v$version on https://github.com/$pub"
 }

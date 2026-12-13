@@ -1,0 +1,3 @@
+New
+- scaling=hq: an xBR pixel-art upscaler, now the default (smoother edges than sharp).
+- scaling_race= and scaling_menu= to pick a different scaler for races and menus.

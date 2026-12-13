@@ -47,6 +47,11 @@ no approval needed), then close the issue with a short comment saying what can b
 names / settings, an example command line, the version it shipped in, and any deviation from the request. Only
 partly done: comment what works and what is missing, and leave it open. Never put personal data (Steam IDs,
 names, passwords, paths with user names) in the tracker.
+- **Release notes (Peter, 2026-12-13, tracker #19):** every release says in English what is new for the player.
+  Before `mod\release.ps1 -Publish`, write `docs\release-notes\<version>.txt`: sections New / Changed / Fixed, one
+  short line per change, plain text (TwoFly shows it under "What's new": no pictures, no links, no commit hashes).
+  The script refuses to publish without it and adds the install text and build after it. Only the text of an
+  existing release may be edited later; never touch its tag, assets or latest/pre-release state.
 ## Hard limits
 
 - Never commit Remedy's files (dr.exe, *.BPA, *.HAF, *.bmp, SDL_remedy.dll, fmod.dll, msvcr71.dll), the packed

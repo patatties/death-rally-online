@@ -1,0 +1,14 @@
+New
+- Command line switches, so a launcher such as TwoFly can join, host and update without the game's menus:
+- +connect <ip>[:port] joins a LAN or direct-IP game straight away (default port 20480).
+- +connect_lobby <id> joins a Steam lobby, like accepting an invite.
+- -host lan|steam starts a game as host, with -name, -races, -money, -weapons on|off, -tracks 1,2,3|random, -who all|friends|private and -password.
+- --update-only updates the game and exits without starting it (exit code 0 up to date or updated, 1 failed, 2 updates off).
+- Games can have a password; locked games show [pw] in the game lists. Passwords are never logged.
+- If a join fails you land in the normal network screen; the reason is in dr-online.log.
+
+Changed
+- Network play is not compatible with 0.5.x: everyone needs 0.6.0.
+
+Fixed
+- A crash with long command lines.

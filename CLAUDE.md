@@ -72,6 +72,11 @@ first open item (through sub-agents).
 - **Always publish (Peter, 2026-12-08):** every finished, tested change is merged and released (raise
   `mod\VERSION`, merge `dev` into `main`, `mod\release.ps1 -Publish`) without asking first; a dedicated
   release sub-agent may do this.
+- **Release notes (Peter, 2026-12-13, tracker #19):** every release says in English what is new for the player.
+  Before `mod\release.ps1 -Publish`, write `docs\release-notes\<version>.txt`: sections New / Changed / Fixed, one
+  short line per change, plain text (TwoFly shows it under "What's new": no pictures, no links, no commit hashes).
+  The script refuses to publish without it and adds the install text and build after it. Only the text of an
+  existing release may be edited later; never touch its tag, assets or latest/pre-release state.
 - **Two deliverables:**
   - the public mod: `dist\death-rally-online-<version>.zip` (our SDL.dll + install/uninstall scripts + readme),
     installed by players into their own Steam game (`install.cmd`); released on GitHub by `mod\release.ps1 -Publish`
