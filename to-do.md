@@ -4,6 +4,11 @@ The single list of open work (see CLAUDE.md). Newest decisions first within each
 
 ## From the tracker (patatties/gamesdev-tracker, label deathrally)
 
+- [x] 0.6.3 (2026-12-17): release/updater hardening: optional launcher stub asset (death-rally-repack-stub-<ver>.exe)
+  for the one-file exe (PE + version marker checked, used as new prefix), PE FileVersion/ProductVersion updated on
+  update, checksums.txt verified and required (digest fallback), draft/prerelease releases ignored, release scripts
+  stage/upload zip + stub + twofly.json + checksums.txt covering every asset.
+
 - [x] 0.6.2 (2026-12-17): VFS-repack (AGENTS 7.1): DRPAK002 archive with raw data + SHA-256 index/trailer,
   VFS in SDL.dll serves the game data straight from DeathRally.exe (hooks on MSVCR71 and SDL_remedy only),
   stub extracts only the loader subset (6 files, 1.9 MB) to %TEMP% and cleans up; self-update rewrites the

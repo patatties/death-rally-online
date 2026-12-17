@@ -1,10 +1,13 @@
 # One release of Death Rally Online:
-#   1. mod\build.ps1: SDL.dll, the launcher, dist\death-rally-online-<version>.zip (our files only) and
-#      dist\DeathRally.exe (launcher + the whole game: Remedy's files inside)
+#   1. mod\build.ps1: SDL.dll, the launcher stub, dist\death-rally-online-<version>.zip and
+#      dist\death-rally-repack-stub-<version>.exe (our files only) and dist\DeathRally.exe (launcher + the whole
+#      game: Remedy's files inside)
 #   2. DeathRally.exe to W:\Death Rally (LOCAL ONLY, for Peter: it contains Remedy's files, never GitHub)
-#   3. with -Publish: the zip as release v<version> of the PUBLIC repo patatties/death-rally-online (created
-#      the first time, main and dev pushed). Every installed mod and every DeathRally.exe updates itself from it at
-#      its next start. Raise mod\VERSION for every release that should reach players.
+#   3. staged release assets in work\release-<version>\: the mod zip, the repack stub, twofly.json,
+#      checksums.txt (SHA-256 of every asset) and notes.txt
+#   4. with -Publish: those assets become release v<version> of the PUBLIC repo patatties/death-rally-online
+#      (created the first time, main and dev pushed). Every installed mod and every DeathRally.exe updates
+#      itself from it at its next start. Raise mod\VERSION for every release that should reach players.
 #
 #   .\mod\release.ps1 [-NoBuild] [-Publish] [-Dest <folder>]
 # Only the coordinator runs this with -Publish (after Peter agreed to publishing); other threads report
@@ -19,7 +22,10 @@ $repo = Split-Path -Parent $PSScriptRoot
 $version = (Get-Content (Join-Path $PSScriptRoot 'VERSION') -Raw).Trim()
 $pub = 'patatties/death-rally-online'
 $zip = Join-Path $repo "dist\death-rally-online-$version.zip"
+$stub = Join-Path $repo "dist\death-rally-repack-stub-$version.exe"
 $exe = Join-Path $repo 'dist\DeathRally.exe'
+$twofly = Join-Path $repo 'twofly.json'
+$stage = Join-Path (Split-Path -Parent $repo) "work\release-$version"
 
 if ($Publish) {
     if (git -C $repo status --porcelain) { throw 'Commit your changes first: the release is tagged on the commit' }
@@ -32,7 +38,12 @@ if ($Publish) {
 }
 
 if (-not $NoBuild) { & (Join-Path $PSScriptRoot 'build.ps1') }
-foreach ($f in $zip, $exe) { if (-not (Test-Path $f)) { throw "$f was not built" } }
+foreach ($f in $zip, $stub, $exe, $twofly) { if (-not (Test-Path $f)) { throw "$f was not built or missing" } }
+
+$tf = Get-Content $twofly -Raw | ConvertFrom-Json
+if ($tf.version -ne $version) { throw "twofly.json says version $($tf.version), mod\VERSION is $version" }
+$whatsNew = Join-Path $repo "docs\release-notes\$version.txt"
+if (-not (Test-Path $whatsNew)) { throw "Write docs\release-notes\$version.txt first: what is new, changed and fixed for the player, one short line each, in English" }
 
 # ---- the private one-file game, for Peter only (a running exe cannot be overwritten, but it can be renamed)
 if (Test-Path (Split-Path -Qualifier $Dest)) {
@@ -53,6 +64,27 @@ if (Test-Path (Split-Path -Qualifier $Dest)) {
     Move-Item $tmp $target
     "copied DeathRally.exe $version to $Dest"
 } else { Write-Warning "$Dest is not reachable: DeathRally.exe not delivered" }
+
+# ---- staged release assets (our files only; never DeathRally.exe, never Remedy's files)
+Remove-Item -Recurse -Force $stage -ErrorAction SilentlyContinue
+New-Item -ItemType Directory -Force $stage | Out-Null
+Copy-Item $zip, $stub, $twofly $stage
+$stageZip = Join-Path $stage (Split-Path -Leaf $zip)
+$stageStub = Join-Path $stage (Split-Path -Leaf $stub)
+$stageTwofly = Join-Path $stage (Split-Path -Leaf $twofly)
+$stageSums = Join-Path $stage 'checksums.txt'
+$lines = foreach ($f in $stageZip, $stageStub, $stageTwofly) {
+    '{0}  {1}' -f (Get-FileHash $f -Algorithm SHA256).Hash.ToLowerInvariant(), (Split-Path -Leaf $f)
+}
+[IO.File]::WriteAllText($stageSums, (($lines -join "`n") + "`n"), (New-Object Text.UTF8Encoding $false))
+$ErrorActionPreference = 'Continue'
+$head = git -C $repo rev-parse --short HEAD 2>$null
+$ErrorActionPreference = 'Stop'
+$commit = if ($head) { $head.Trim() } else { 'uncommitted' }
+$notes = ((Get-Content $whatsNew -Raw -Encoding UTF8).Trim()) + "`n`n" +
+    "Install: mod only, no game files. Get Death Rally (Classic) free on Steam, unzip this, run install.cmd (see the README). Installed mods and DeathRally.exe update themselves to it at their next start. Build $commit."
+[IO.File]::WriteAllText((Join-Path $stage 'notes.txt'), $notes, (New-Object Text.UTF8Encoding $false))
+"staged release assets in $stage"
 
 # ---- the public mod (our files only; never DeathRally.exe, never Remedy's files)
 if ($Publish) {
@@ -84,15 +116,8 @@ if ($Publish) {
     $head = git -C $repo rev-parse HEAD
     git -C $repo merge-base --is-ancestor $head origin/main
     if ($LASTEXITCODE -ne 0) { throw 'Merge dev into main first: the release is tagged on main' }
-    $commit = git -C $repo rev-parse --short HEAD
-    # What changed for the player comes first (TwoFly shows these notes as plain text under "What's new")
-    $whatsNew = Join-Path $repo "docs\release-notes\$version.txt"
-    if (-not (Test-Path $whatsNew)) { throw "Write docs\release-notes\$version.txt first: what is new, changed and fixed for the player, one short line each, in English" }
-    $notes = ((Get-Content $whatsNew -Raw -Encoding UTF8).Trim()) + "`n`n" +
-        "Install: mod only, no game files. Get Death Rally (Classic) free on Steam, unzip this, run install.cmd (see the README). Installed mods and DeathRally.exe update themselves to it at their next start. Build $commit."
-    $notesFile = Join-Path $env:TEMP "dr-release-notes-$version.txt"
-    [IO.File]::WriteAllText($notesFile, $notes, (New-Object Text.UTF8Encoding $false))
-    gh release create "v$version" $zip --repo $pub --target $head --title "Death Rally Online $version" --notes-file $notesFile
+    $notesFile = Join-Path $stage 'notes.txt'
+    gh release create "v$version" $stageZip $stageStub $stageTwofly $stageSums --repo $pub --target $head --title "Death Rally Online $version" --notes-file $notesFile
     if ($LASTEXITCODE -ne 0) { throw 'publishing the release failed' }
     "published v$version on https://github.com/$pub"
 }

@@ -1,0 +1,11 @@
+New
+- The one-file DeathRally.exe can now receive a new launcher stub from the release, so launcher fixes reach players automatically.
+
+Changed
+- Self-update checks every download against checksums.txt in the release as well as GitHub's SHA-256 digest; a missing or wrong checksum is refused.
+- Release notes and twofly.json are covered by checksums.txt in the release.
+- Self-update ignores draft and pre-release versions.
+
+Fixed
+- The one-file DeathRally.exe now updates its Windows file version and product version to the new version after an update.
+- A release without any SHA-256 checksum for an asset is no longer installed.

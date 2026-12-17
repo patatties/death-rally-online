@@ -38,6 +38,8 @@
 #define DR_VERSION STR(DR_VERSION_RAW)
 #define WSTR2(x) L## #x
 #define WSTR(x) WSTR2(x)
+/* kept in the binary: the update validates a launcher stub asset by this marker and its PE header */
+const char g_stub_marker[] = "DRONLINE-STUB-VERSION=" DR_VERSION;
 
 static char g_self[MAX_PATH], g_run[MAX_PATH], g_profile[MAX_PATH];
 static HANDLE g_pak;
@@ -393,15 +395,16 @@ static BOOL g_worker_alive;
 static DWORD WINAPI fetch_thread(void *arg)
 {
     (void)arg;
-    char api[1024] = UPD_REPO_API "?per_page=20", version[32];
+    char api[1024] = UPD_REPO_API "/latest", version[32];
     if (upd_allow_http) GetEnvironmentVariableA("DR_UPDATE_URL", api, sizeof api);
-    ZFile files[MAX_FILES]; int nf = 0;
+    ZFile files[MAX_FILES], stub; int nf = 0;
     char have[32];                                /* a version kept already is not downloaded again */
     if (!upd_cache_best(g_upd_root, g_own_ver, have)) lstrcpynA(have, g_own_ver, sizeof have);
-    g_fetch_result = upd_fetch(api, have, version, files, &nf, 4000, on_found, NULL);
+    g_fetch_result = upd_fetch(api, have, version, files, &nf, &stub, 4000, on_found, NULL);
     if (g_fetch_result == UPD_GOT) {
-        if (!upd_cache_store(g_upd_root, version, files, nf)) g_fetch_result = UPD_FAILED;
+        if (!upd_cache_store(g_upd_root, version, files, nf, &stub)) g_fetch_result = UPD_FAILED;
         for (int i = 0; i < nf; i++) free(files[i].data);
+        free(stub.data);
     }
     return 0;
 }
@@ -459,6 +462,7 @@ static void self_update(char use[32])
     g_upd_logf = fopen(p, "w");
     upd_log = upd_file_log;
     upd_file_log("DeathRally.exe %s (launcher %s), checking for updates", g_own_ver, DR_VERSION);
+    upd_file_log("%s", g_stub_marker);
 
     upd_clean();
 
@@ -565,6 +569,126 @@ static BOOL verify_new_exe(const char *path, uint64_t expect_size, const char *v
     return ok;
 }
 
+/* ---------------------------------------------------------------- PE version resource (for an exe updated without a stub asset) */
+
+static DWORD p16(const BYTE *p) { return p[0] | p[1] << 8; }
+static DWORD p32(const BYTE *p) { return p[0] | p[1] << 8 | p[2] << 16 | (DWORD)p[3] << 24; }
+static void pput32(BYTE *p, DWORD v) { p[0] = (BYTE)v; p[1] = (BYTE)(v >> 8); p[2] = (BYTE)(v >> 16); p[3] = (BYTE)(v >> 24); }
+
+static void parse_version4(const char *v, DWORD out[4])
+{
+    for (int i = 0; i < 4; i++) out[i] = 0;
+    for (int i = 0; i < 4 && *v; i++) {
+        out[i] = (DWORD)strtoul(v, (char **)&v, 10);
+        if (*v == '.') v++;
+    }
+}
+
+/* overwrites the labels of one version block ("FileVersion", "ProductVersion"); only same length or shorter */
+static BOOL patch_version_strings(BYTE *blob, DWORD n, const char *version)
+{
+    BOOL found = FALSE;
+    size_t nl = strlen(version);
+    for (const char *key = "FileVersion"; key; key = key[0] == 'F' ? "ProductVersion" : NULL) {
+        size_t kl = strlen(key);
+        for (DWORD i = 0; i + 2 * kl + 4 <= n; i += 2) {
+            BOOL match = TRUE;
+            for (size_t k = 0; k < kl && match; k++) {
+                if (blob[i + 2 * k] != (BYTE)key[k] || blob[i + 2 * k + 1] != 0) match = FALSE;
+            }
+            if (!match || i < 6 || blob[i + 2 * kl] != 0 || blob[i + 2 * kl + 1] != 0) continue;
+            /* child block: wLength, wValueLength, wType (6 bytes), key, padding to a DWORD from the block start */
+            DWORD v = (i - 6) + ((6 + 2 * kl + 2 + 3) & ~3u);
+            if (v + 2 * nl + 2 > n) continue;
+            size_t old = 0;
+            for (DWORD q = v; q + 1 < n && (blob[q] || blob[q + 1]); q += 2) old++;
+            if (!old || old > 20 || nl > old) continue;
+            BOOL looks = TRUE;
+            for (size_t q = 0; q < old; q++)
+                if (!((blob[v + 2 * q] >= '0' && blob[v + 2 * q] <= '9') || blob[v + 2 * q] == '.')) looks = FALSE;
+            if (!looks) continue;
+            for (size_t q = 0; q < nl; q++) { blob[v + 2 * q] = (BYTE)version[q]; blob[v + 2 * q + 1] = 0; }
+            for (size_t q = nl; q < old; q++) { blob[v + 2 * q] = 0; blob[v + 2 * q + 1] = 0; }
+            blob[v + 2 * nl] = 0; blob[v + 2 * nl + 1] = 0;
+            found = TRUE;
+        }
+    }
+    return found;
+}
+
+/* patches FileVersion/ProductVersion (fixed info + strings) inside the PE of a stub prefix; FALSE when no resource */
+static BOOL patch_pe_version(BYTE *p, DWORD n, const char *version)
+{
+    if (n < 0x40 || p[0] != 'M' || p[1] != 'Z') return FALSE;
+    DWORD pe = p32(p + 0x3C);
+    if (pe > n - 24 || p32(p + pe) != 0x00004550) return FALSE;
+    DWORD nsec = p16(p + pe + 6), optsz = p16(p + pe + 20), opt = pe + 24;
+    if (optsz < 98 || opt + optsz > n || p16(p + opt) != 0x10b) return FALSE;
+    DWORD rsrc_rva = p32(p + opt + 96 + 16), rsrc_sz = p32(p + opt + 96 + 20);
+    if (!rsrc_rva || !rsrc_sz) return FALSE;
+    DWORD secs = opt + optsz;
+    if (secs + nsec * 40 > n) return FALSE;
+    /* RVA -> file offset */
+    DWORD rsrc = 0;
+    for (DWORD i = 0; i < nsec; i++) {
+        const BYTE *s = p + secs + i * 40;
+        DWORD va = p32(s + 12), vs = p32(s + 8), rs = p32(s + 16), raw = p32(s + 20);
+        if (rsrc_rva >= va && rsrc_rva < va + (vs > rs ? vs : rs)) { rsrc = rsrc_rva - va + raw; break; }
+    }
+    if (!rsrc || rsrc >= n) return FALSE;
+    #define DIRN(d) ((DWORD)p16(p + (d) + 12) + (DWORD)p16(p + (d) + 14))
+    #define DIRENT(d, i) (p + (d) + 16 + (i) * 8)
+    if (rsrc + 16 > n) return FALSE;
+    DWORD nd = DIRN(rsrc);
+    BOOL patched = FALSE;
+    DWORD v4[4]; parse_version4(version, v4);
+    for (DWORD a = 0; a < nd; a++) {
+        const BYTE *ea = DIRENT(rsrc, a);
+        if (rsrc + 16 + a * 8 + 8 > n) break;
+        DWORD id = p32(ea);
+        if (id & 0x80000000) continue;
+        if (id != 16) continue;                         /* RT_VERSION */
+        DWORD d2 = rsrc + (p32(ea + 4) & 0x7fffffff);
+        if (d2 + 16 > n) continue;
+        DWORD nd2 = DIRN(d2);
+        for (DWORD b = 0; b < nd2; b++) {
+            if (d2 + 16 + b * 8 + 8 > n) break;
+            const BYTE *eb = DIRENT(d2, b);
+            DWORD d3 = rsrc + (p32(eb + 4) & 0x7fffffff);
+            if (d3 + 16 > n) continue;
+            DWORD nd3 = DIRN(d3);
+            for (DWORD c = 0; c < nd3; c++) {
+                if (d3 + 16 + c * 8 + 8 > n) break;
+                const BYTE *ec = DIRENT(d3, c);
+                DWORD de = rsrc + (p32(ec + 4) & 0x7fffffff);
+                if (de + 16 > n) continue;
+                DWORD drva = p32(p + de), dsz = p32(p + de + 4);
+                DWORD doff = 0;
+                for (DWORD i = 0; i < nsec; i++) {
+                    const BYTE *s = p + secs + i * 40;
+                    DWORD va = p32(s + 12), vs = p32(s + 8), rs = p32(s + 16), raw = p32(s + 20);
+                    if (drva >= va && drva < va + (vs > rs ? vs : rs)) { doff = drva - va + raw; break; }
+                }
+                if (!doff || doff + dsz > n || dsz < 64) continue;
+                BYTE *blob = p + doff;
+                /* VS_FIXEDFILEINFO starts after the root key "VS_VERSION_INFO" */
+                DWORD fixed = (6 + 2 * 16 + 3) & ~3u;
+                if (fixed + 24 <= dsz && p32(blob + fixed) == 0xFEEF04BDu) {
+                    pput32(blob + fixed + 8, (v4[0] << 16) | v4[1]);
+                    pput32(blob + fixed + 12, (v4[2] << 16) | v4[3]);
+                    pput32(blob + fixed + 16, (v4[0] << 16) | v4[1]);
+                    pput32(blob + fixed + 20, (v4[2] << 16) | v4[3]);
+                    patched = TRUE;
+                }
+                patch_version_strings(blob, dsz, version);
+            }
+        }
+    }
+    #undef DIRN
+    #undef DIRENT
+    return patched;
+}
+
 static BOOL rewrite_exe(const char *version)
 {
     uint8_t *repl[N_MOD_FILES] = { 0 }; DWORD repl_size[N_MOD_FILES] = { 0 };
@@ -579,6 +703,42 @@ static BOOL rewrite_exe(const char *version)
     }
     if (!repl[0] || !upd_dll_bytes_ok(repl[0], repl_size[0], version)) { for (int i = 0; i < N_MOD_FILES; i++) free(repl[i]); return FALSE; }
 
+    /* the launcher prefix: the release's stub asset when there is one, else our current stub with its PE
+     * version resource updated to the new version */
+    BYTE *prefix = NULL; DWORD prefix_len = 0;
+    {
+        char from[MAX_PATH]; snprintf(from, sizeof from, "%s\\%s\\launcher.exe", g_upd_root, version);
+        HANDLE f = CreateFileA(from, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+        if (f != INVALID_HANDLE_VALUE) {
+            DWORD pn = GetFileSize(f, NULL), got = 0;
+            if (pn != INVALID_FILE_SIZE && pn >= 4096 && pn <= MAX_STUB) {
+                BYTE *b = malloc(pn);
+                if (b && ReadFile(f, b, pn, &got, NULL) && got == pn && upd_stub_bytes_ok(b, pn, version)) {
+                    prefix = b; prefix_len = pn;
+                    upd_file_log("update: using launcher stub from the release (%lu bytes)", pn);
+                } else {
+                    free(b);
+                    upd_file_log("update: launcher stub in the cache is not valid, keeping the current launcher");
+                }
+            }
+            CloseHandle(f);
+        }
+    }
+    if (!prefix && g_ft.data_off <= (16u << 20)) {
+        DWORD pn = (DWORD)g_ft.data_off;
+        BYTE *b = malloc(pn ? pn : 1);
+        if (b && read_at(0, b, pn)) {
+            prefix = b; prefix_len = pn;
+            if (!patch_pe_version(prefix, prefix_len, version))
+                upd_file_log("update: could not update the PE version resource, keeping the current launcher");
+        } else free(b);
+    }
+    if (!prefix) {
+        upd_file_log("update: cannot read the launcher stub");
+        for (int i = 0; i < N_MOD_FILES; i++) free(repl[i]);
+        return FALSE;
+    }
+
     char neu[MAX_PATH], old[MAX_PATH];
     snprintf(neu, sizeof neu, "%s.dronline-new", g_self);
     snprintf(old, sizeof old, "%s.%lu.dronline-old", g_self, GetCurrentProcessId());
@@ -586,6 +746,7 @@ static BOOL rewrite_exe(const char *version)
     if (out == INVALID_HANDLE_VALUE) {
         upd_file_log("update: cannot write %s (error %lu): the update runs from the cache", neu, GetLastError());
         for (int i = 0; i < N_MOD_FILES; i++) free(repl[i]);
+        free(prefix);
         return FALSE;
     }
     BOOL ok = TRUE;
@@ -596,7 +757,7 @@ static BOOL rewrite_exe(const char *version)
     #define PUT(p, n) do { DWORD w_ = 0; if (ok && !(WriteFile(out, (p), (n), &w_, NULL) && w_ == (n))) ok = FALSE; pos += (n); } while (0)
     #define COPY(off, n) do { uint64_t o_ = (off), left_ = (n); while (ok && left_) { DWORD k_ = left_ > BUF ? BUF : (DWORD)left_; \
         if (!read_at(o_, buf, k_)) { ok = FALSE; break; } PUT(buf, k_); o_ += k_; left_ -= k_; } } while (0)
-    COPY(0, g_ft.data_off);                                   /* the stub (launcher) */
+    PUT(prefix, prefix_len);                                  /* the stub (launcher) */
     uint64_t data_start = pos;
     int add[N_MOD_FILES], nadd = 0;                           /* mod files new to the archive */
     for (int k = 0; k < N_MOD_FILES; k++) {
@@ -669,7 +830,7 @@ static BOOL rewrite_exe(const char *version)
     #undef COPY
     if (ok && !FlushFileBuffers(out)) ok = FALSE;
     CloseHandle(out);
-    free(buf); free(idx); free(ne);
+    free(buf); free(idx); free(ne); free(prefix);
     if (nname) for (uint32_t i = 0; i < total; i++) free(nname[i]);
     free(nname);
     for (int i = 0; i < N_MOD_FILES; i++) free(repl[i]);

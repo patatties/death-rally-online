@@ -140,7 +140,7 @@ static int check_and_install(void)
     upd_allow_http = g_test;
     upd_agent = L"death-rally-online-updater/" WSTR(DR_VERSION_RAW);
     ZFile files[MAX_FILES];
-    int nf = 0, r = upd_fetch(api, DR_VERSION, version, files, &nf, 4000, NULL, NULL), code = 1;
+    int nf = 0, r = upd_fetch(api, DR_VERSION, version, files, &nf, NULL, 4000, NULL, NULL), code = 1;
     dr_dbg("update: result %d%s%s, %d file(s)", r, r == UPD_GOT ? ", version " : "", r == UPD_GOT ? version : "", nf);
     if (r == UPD_CURRENT) code = 0;
     if (r == UPD_GOT) {

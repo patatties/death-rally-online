@@ -101,6 +101,9 @@ if ($LASTEXITCODE -ne 0) { throw 'windres failed' }
 $stub = Join-Path $build 'DeathRally-launcher.exe'
 Invoke-CC 'launcher' ($cflags + @('-mwindows', "-I$(Join-Path $mod 'common')", '-o', $stub, (Join-Path $mod 'launcher\launcher.c'), (Join-Path $mod 'common\updcore.c'), $res, '-lshell32', '-lwinhttp', '-lbcrypt'))
 Write-Host 'built DeathRally-launcher.exe'
+# the public release asset: our launcher/updater stub (no Remedy files inside)
+Copy-Item $stub (Join-Path $dist "death-rally-repack-stub-$version.exe") -Force
+Write-Host "launcher stub asset: dist\death-rally-repack-stub-$version.exe"
 
 # ---- 3. the test game folder: Remedy's files + our SDL.dll
 $remedy = 'dr.exe', 'SDL.dll', 'fmod.dll', 'msvcr71.dll', 'DR.ICO', 'license.txt', 'rmd.bmp', 'end.bmp', 'ENDANI.haf', 'ENDANI0.HAF',

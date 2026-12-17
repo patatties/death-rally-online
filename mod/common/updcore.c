@@ -340,76 +340,248 @@ BOOL upd_dll_bytes_ok(const BYTE *p, DWORD size, const char *version)
 
 BOOL upd_dll_ok(const ZFile *f, const char *version) { return upd_dll_bytes_ok(f->data, f->size, version); }
 
+/* our 32-bit launcher stub of exactly this version (a PE executable, not a DLL, with the version marker compiled in) */
+BOOL upd_stub_bytes_ok(const BYTE *p, DWORD size, const char *version)
+{
+    if (size < 4096 || p[0] != 'M' || p[1] != 'Z') return FALSE;
+    DWORD pe = rd32(p + 0x3C);
+    if (pe > size - 24 || rd32(p + pe) != 0x00004550 || rd16(p + pe + 4) != 0x14C) return FALSE;
+    WORD chars = (WORD)rd16(p + pe + 22);
+    if (!(chars & 0x0002) || (chars & 0x2000)) return FALSE;          /* executable, not a DLL */
+    DWORD optsz = rd16(p + pe + 20);
+    if (optsz < 2 || pe + 24 + optsz > size || rd16(p + pe + 24) != 0x10b) return FALSE;   /* PE32 */
+    char marker[96];
+    int ml = snprintf(marker, sizeof marker, "DRONLINE-STUB-VERSION=%s", version) + 1;
+    for (DWORD i = 0; i + (DWORD)ml <= size; i++)
+        if (p[i] == 'D' && !memcmp(p + i, marker, ml)) return TRUE;
+    return FALSE;
+}
+
+/* SHA-256 line of `name` in a checksums.txt ("<64 hex>  <name>") */
+BOOL upd_checksum_lookup(const char *text, const char *name, char out[65])
+{
+    const char *p = text;
+    while (*p) {
+        while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
+        const char *ls = p;
+        while (*p && *p != '\n' && *p != '\r') p++;
+        const char *le = p;
+        if (le - ls < 64) continue;
+        BOOL hex = TRUE;
+        for (int i = 0; i < 64 && hex; i++) {
+            char c = ls[i];
+            if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F'))) hex = FALSE;
+        }
+        if (!hex) continue;
+        const char *q = ls + 64;
+        while (q < le && (*q == ' ' || *q == '\t')) q++;
+        if (q < le && *q == '*') q++;
+        const char *fe = le;
+        while (fe > q && (fe[-1] == ' ' || fe[-1] == '\t')) fe--;
+        size_t nl = strlen(name);
+        if ((size_t)(fe - q) == nl && !_strnicmp(q, name, nl)) {
+            for (int i = 0; i < 64; i++) out[i] = (char)(ls[i] >= 'A' && ls[i] <= 'F' ? ls[i] + 32 : ls[i]);
+            out[64] = 0;
+            return TRUE;
+        }
+    }
+    return FALSE;
+}
+
+static BOOL json_true(const char *from, const char *end, const char *key)
+{
+    char pat[64];
+    snprintf(pat, sizeof pat, "\"%s\"", key);
+    const char *p = strstr(from, pat);
+    if (!p || (end && p >= end)) return FALSE;
+    p += strlen(pat);
+    while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
+    if (*p++ != ':') return FALSE;
+    while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
+    return !strncmp(p, "true", 4);
+}
+
+static const char *base_name(const char *url)
+{
+    const char *s = strrchr(url, '/');
+    return s ? s + 1 : url;
+}
+
+/* next top-level object of a JSON array starting at/after p; sets [os, oe) to the object, returns after it */
+static const char *json_array_next_obj(const char *p, const char *end, const char **os, const char **oe)
+{
+    while (p < end && (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n' || *p == ',')) p++;
+    if (p >= end || *p != '{') return NULL;
+    *os = p;
+    int depth = 0, str = 0;
+    for (const char *q = p; q < end; q++) {
+        char c = *q;
+        if (str) {
+            if (c == '\\' && q + 1 < end) q++;
+            else if (c == '"') str = 0;
+        } else if (c == '"') str = 1;
+        else if (c == '{' || c == '[') depth++;
+        else if (c == '}' || c == ']') {
+            depth--;
+            if (depth == 0) { *oe = q + 1; return q + 1; }
+        }
+    }
+    return NULL;
+}
+
 /* ---------------------------------------------------------------- the whole check */
 
 int upd_fetch(const char *api, const char *current, char version[32], ZFile files[MAX_FILES], int *nf,
-              DWORD api_timeout_ms, BOOL (*found_cb)(const char *version), void (*progress)(DWORD done, DWORD total))
+              ZFile *stub, DWORD api_timeout_ms, BOOL (*found_cb)(const char *version), void (*progress)(DWORD done, DWORD total))
 {
     *nf = 0;
     version[0] = 0;
+    if (stub) { stub->name[0] = 0; stub->data = NULL; stub->size = 0; }
     DWORD n = 0;
     char *json = (char *)upd_http_get(api, &n, api_timeout_ms, 4u << 20);
     if (!json) { upd_log("update: no answer from %s (offline?)", api); return UPD_OFFLINE; }
 
-    /* every release in the answer: from its "tag_name" to the next one (GitHub puts "assets" after
-     * "tag_name"); the newest version above `current` with our zip wins */
-    char url[1024] = "", digest[96] = "", best_tag[32] = "";
+    /* every release in the answer: from its "tag_name" to the next one (GitHub puts "draft", "prerelease"
+     * and "assets" after "tag_name"); the newest non-draft, non-prerelease version above `current` with our
+     * zip wins */
+    char url[1024] = "", digest[96] = "", best_tag[32] = "", sumurl[1024] = "", sumdigest[96] = "";
+    char stuburl[1024] = "", stubdigest[96] = "";
     for (const char *t = strstr(json, "\"tag_name\""); t; ) {
         const char *next = strstr(t + 1, "\"tag_name\"");
         char tag[32] = "", v[32];
         upd_json_str(t, next, "tag_name", tag, sizeof tag);
         lstrcpynA(v, tag[0] == 'v' ? tag + 1 : tag, sizeof v);
-        if (upd_version_ok(v) && upd_version_cmp(v, current) > 0 && (!version[0] || upd_version_cmp(v, version) > 0)) {
-            char want[64], u[1024], d[96];
-            snprintf(want, sizeof want, "/death-rally-online-%s.zip", v);
-            size_t wl = strlen(want);
-            /* the asset's digest is between the previous asset's URL and its own */
-            const char *prev = strstr(t, "\"assets\"");
-            if (prev && next && prev >= next) prev = NULL;
-            for (const char *a = prev ? strstr(prev, "\"browser_download_url\"") : NULL; a && (!next || a < next);
-                 a = strstr(a + 1, "\"browser_download_url\"")) {
-                size_t ul;
-                if (upd_json_str(a, next, "browser_download_url", u, sizeof u) && (ul = strlen(u)) > wl && !strcmp(u + ul - wl, want)) {
-                    digest[0] = 0;
-                    for (const char *p = strstr(prev, "\"digest\""); p && p < a; p = strstr(p + 1, "\"digest\""))
-                        if (upd_json_str(p, a, "digest", d, sizeof d)) lstrcpynA(digest, d, sizeof digest); else digest[0] = 0;
-                    lstrcpynA(version, v, 32);
-                    lstrcpynA(url, u, sizeof url);
-                    lstrcpynA(best_tag, tag, sizeof best_tag);
-                    break;
+        BOOL skip = json_true(t, next, "draft") || json_true(t, next, "prerelease");
+        if (!skip && upd_version_ok(v) && upd_version_cmp(v, current) > 0 && (!version[0] || upd_version_cmp(v, version) > 0)) {
+            char zipname[64], stubname[64], zu[1024] = "", zd[96] = "", su[1024] = "", sd[96] = "", cu[1024] = "", cd[96] = "";
+            snprintf(zipname, sizeof zipname, "death-rally-online-%s.zip", v);
+            snprintf(stubname, sizeof stubname, "death-rally-repack-stub-%s.exe", v);
+            /* every asset object of this release (field order does not matter) */
+            const char *assets = strstr(t, "\"assets\"");
+            if (assets && next && assets >= next) assets = NULL;
+            if (assets) {
+                const char *arr = strchr(assets, '[');
+                if (arr && next && arr >= next) arr = NULL;
+                if (arr) {
+                    const char *aend = next ? next : json + strlen(json);
+                    const char *os, *oe, *q = arr + 1;
+                    while ((q = json_array_next_obj(q, aend, &os, &oe))) {
+                        char nm[128] = "", u[1024] = "", d[96] = "";
+                        upd_json_str(os, oe, "name", nm, sizeof nm);
+                        BOOL gotu = upd_json_str(os, oe, "browser_download_url", u, sizeof u);
+                        upd_json_str(os, oe, "digest", d, sizeof d);
+                        if (gotu && nm[0]) {
+                            if (!_stricmp(nm, zipname)) { lstrcpynA(zu, u, sizeof zu); lstrcpynA(zd, d, sizeof zd); }
+                            else if (!_stricmp(nm, stubname)) { lstrcpynA(su, u, sizeof su); lstrcpynA(sd, d, sizeof sd); }
+                            else if (!_stricmp(nm, "checksums.txt")) { lstrcpynA(cu, u, sizeof cu); lstrcpynA(cd, d, sizeof cd); }
+                        }
+                    }
                 }
-                prev = a + 1;
+            }
+            if (zu[0]) {
+                lstrcpynA(version, v, 32);
+                lstrcpynA(url, zu, sizeof url);
+                lstrcpynA(digest, zd, sizeof digest);
+                lstrcpynA(best_tag, tag, sizeof best_tag);
+                lstrcpynA(sumurl, cu, sizeof sumurl);
+                lstrcpynA(sumdigest, cd, sizeof sumdigest);
+                lstrcpynA(stuburl, su, sizeof stuburl);
+                lstrcpynA(stubdigest, sd, sizeof stubdigest);
             }
         }
         t = next;
     }
     free(json);
     if (!version[0]) { upd_log("update: up to date (%s)", current); return UPD_CURRENT; }
-    if (!upd_allow_http && strncmp(url, UPD_DOWNLOAD_PREFIX, strlen(UPD_DOWNLOAD_PREFIX))) {
-        upd_log("update: unexpected download address %s", url);
-        return UPD_FAILED;
+    if (!upd_allow_http) {
+        size_t pl = strlen(UPD_DOWNLOAD_PREFIX);
+        const char *urls[] = { url, sumurl, stuburl };
+        for (int i = 0; i < 3; i++)
+            if (urls[i][0] && strncmp(urls[i], UPD_DOWNLOAD_PREFIX, pl)) {
+                upd_log("update: unexpected download address %s", urls[i]);
+                return UPD_FAILED;
+            }
     }
     if (found_cb && !found_cb(version)) { upd_log("update: %s -> %s (%s) found", current, version, best_tag); return UPD_FOUND; }
     upd_log("update: %s -> %s (%s), downloading %s", current, version, best_tag, url);
+
+    char *sums = NULL;
+    DWORD sumn = 0;
+    if (sumurl[0]) {
+        BYTE *sb = upd_http_get(sumurl, &sumn, 15000, 1u << 20);
+        if (sb) {
+            if (!_strnicmp(sumdigest, "sha256:", 7)) {
+                BYTE h[32]; char hex[65];
+                BOOL okh = upd_sha256(sb, sumn, h);
+                if (okh) for (int i = 0; i < 32; i++) snprintf(hex + i * 2, 3, "%02x", h[i]);
+                if (!okh || _stricmp(hex, sumdigest + 7)) {
+                    upd_log("update: checksums.txt does not match its digest, not installed");
+                    free(sb);
+                    return UPD_FAILED;
+                }
+            }
+            sums = (char *)sb;
+        } else upd_log("update: checksums.txt could not be downloaded, using the asset digest");
+    }
+
     BYTE *zip = upd_http_get_p(url, &n, 30000, MAX_ZIP, progress);
-    if (!zip) { upd_log("update: download failed"); return UPD_FAILED; }
-    if (!_strnicmp(digest, "sha256:", 7)) {
-        BYTE h[32];
-        char hex[65];
-        if (!upd_sha256(zip, n, h)) { upd_log("update: SHA-256 failed"); free(zip); return UPD_FAILED; }
-        for (int i = 0; i < 32; i++) snprintf(hex + i * 2, 3, "%02x", h[i]);
-        if (_stricmp(hex, digest + 7)) { upd_log("update: the download's SHA-256 %s is not GitHub's %s, not installed", hex, digest + 7); free(zip); return UPD_FAILED; }
-        upd_log("update: SHA-256 matches GitHub's digest");
-    } else upd_log("update: GitHub gave no digest for the asset; checking the zip's contents only");
+    if (!zip) { upd_log("update: download failed"); free(sums); return UPD_FAILED; }
+    BYTE h[32]; char hex[65], expect[65];
+    if (!upd_sha256(zip, n, h)) { upd_log("update: SHA-256 failed"); free(zip); free(sums); return UPD_FAILED; }
+    for (int i = 0; i < 32; i++) snprintf(hex + i * 2, 3, "%02x", h[i]);
+    BOOL have_sum = sums && upd_checksum_lookup(sums, base_name(url), expect);
+    BOOL have_dig = !_strnicmp(digest, "sha256:", 7);
+    if (!have_sum && !have_dig) {
+        upd_log("update: %s has no SHA-256 in checksums.txt and no asset digest, not installed", base_name(url));
+        free(zip); free(sums); return UPD_FAILED;
+    }
+    if (have_sum && _stricmp(hex, expect)) {
+        upd_log("update: %s has SHA-256 %s, checksums.txt says %s, not installed", base_name(url), hex, expect);
+        free(zip); free(sums); return UPD_FAILED;
+    }
+    if (have_dig && _stricmp(hex, digest + 7)) {
+        upd_log("update: %s has SHA-256 %s, GitHub's digest says %s, not installed", base_name(url), hex, digest + 7);
+        free(zip); free(sums); return UPD_FAILED;
+    }
+    upd_log("update: SHA-256 of %s matches %s", base_name(url), have_sum && have_dig ? "checksums.txt and GitHub's digest" : have_sum ? "checksums.txt" : "GitHub's digest");
+
+    if (stub && stuburl[0]) {
+        DWORD sn = 0;
+        BYTE *sdata = upd_http_get(stuburl, &sn, 30000, MAX_STUB);
+        if (!sdata) { upd_log("update: download of %s failed", base_name(stuburl)); free(zip); free(sums); return UPD_FAILED; }
+        BYTE sh[32]; char shex[65], sexpect[65];
+        if (!upd_sha256(sdata, sn, sh)) { upd_log("update: SHA-256 failed"); free(sdata); free(zip); free(sums); return UPD_FAILED; }
+        for (int i = 0; i < 32; i++) snprintf(shex + i * 2, 3, "%02x", sh[i]);
+        BOOL ssum = sums && upd_checksum_lookup(sums, base_name(stuburl), sexpect);
+        BOOL sdig = !_strnicmp(stubdigest, "sha256:", 7);
+        if (!ssum && !sdig) {
+            upd_log("update: %s has no SHA-256 in checksums.txt and no asset digest, not installed", base_name(stuburl));
+            free(sdata); free(zip); free(sums); return UPD_FAILED;
+        }
+        if ((ssum && _stricmp(shex, sexpect)) || (sdig && _stricmp(shex, stubdigest + 7))) {
+            upd_log("update: SHA-256 of %s does not match, not installed", base_name(stuburl));
+            free(sdata); free(zip); free(sums); return UPD_FAILED;
+        }
+        if (!upd_stub_bytes_ok(sdata, sn, version)) {
+            upd_log("update: %s is not our 32-bit launcher stub of version %s, not installed", base_name(stuburl), version);
+            free(sdata); free(zip); free(sums); return UPD_FAILED;
+        }
+        upd_log("update: SHA-256 and PE check of %s ok", base_name(stuburl));
+        lstrcpynA(stub->name, "launcher.exe", sizeof stub->name);
+        stub->data = sdata;
+        stub->size = sn;
+    }
+    free(sums);
 
     int k = upd_zip_read(zip, n, files);
     free(zip);
-    if (k < 0) { upd_log("update: the download is not a usable zip, not installed"); return UPD_FAILED; }
+    if (k < 0) { upd_log("update: the download is not a usable zip, not installed"); if (stub) { free(stub->data); stub->data = NULL; stub->size = 0; } return UPD_FAILED; }
     BOOL dll = FALSE;
     for (int i = 0; i < k; i++) if (!_stricmp(files[i].name, "SDL.dll")) dll = upd_dll_ok(&files[i], version);
     if (!dll) {
         upd_log("update: the zip has no SDL.dll of version %s, not installed", version);
         for (int i = 0; i < k; i++) free(files[i].data);
+        if (stub) { free(stub->data); stub->data = NULL; stub->size = 0; }
         return UPD_FAILED;
     }
     *nf = k;
@@ -429,7 +601,7 @@ static BOOL write_whole(const char *path, const BYTE *data, DWORD n)
     return ok;
 }
 
-BOOL upd_cache_store(const char *root, const char *version, const ZFile *files, int nf)
+BOOL upd_cache_store(const char *root, const char *version, const ZFile *files, int nf, const ZFile *stub)
 {
     char tmp[MAX_PATH], dst[MAX_PATH], p[MAX_PATH];
     CreateDirectoryA(root, NULL);
@@ -443,10 +615,15 @@ BOOL upd_cache_store(const char *root, const char *version, const ZFile *files, 
         snprintf(p, sizeof p, "%s\\%s", tmp, files[i].name);
         ok = write_whole(p, files[i].data, files[i].size);
     }
+    if (ok && stub && stub->data) {
+        snprintf(p, sizeof p, "%s\\launcher.exe", tmp);
+        ok = write_whole(p, stub->data, stub->size);
+    }
     if (ok) {
         /* a damaged folder of that version (no usable SDL.dll) makes way */
         snprintf(p, sizeof p, "%s\\SDL.dll", dst); DeleteFileA(p);
         snprintf(p, sizeof p, "%s\\steam_api.dll", dst); DeleteFileA(p);
+        snprintf(p, sizeof p, "%s\\launcher.exe", dst); DeleteFileA(p);
         RemoveDirectoryA(dst);
         ok = MoveFileExA(tmp, dst, 0);
     }
@@ -454,6 +631,7 @@ BOOL upd_cache_store(const char *root, const char *version, const ZFile *files, 
         upd_log("update: cannot store version %s in %s (error %lu)", version, root, GetLastError());
         snprintf(p, sizeof p, "%s\\SDL.dll", tmp); DeleteFileA(p);
         snprintf(p, sizeof p, "%s\\steam_api.dll", tmp); DeleteFileA(p);
+        snprintf(p, sizeof p, "%s\\launcher.exe", tmp); DeleteFileA(p);
         RemoveDirectoryA(tmp);
         return upd_cache_version_ok(root, version);
     }
