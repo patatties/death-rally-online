@@ -2,7 +2,7 @@
   "id": "death-rally",
   "title": "Death Rally",
   "type": "mod",
-  "version": "0.6.1",
+  "version": "0.6.2",
   "requires_vanilla": {
     "files": ["dr.exe"],
     "sha256": { "dr.exe": "54FE789FACA583D67B8E73E7C58908F3F1468C5C8F75942239A60483AE9BE58C" },

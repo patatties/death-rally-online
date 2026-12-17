@@ -109,6 +109,11 @@ void prelaunch_art_capture(void);               /* SDL_GL_SwapBuffers: the main 
 /* ---- profile.c: dr.exe's fopen goes to the profile folder for everything it writes */
 void profile_hook(void);
 
+/* ---- vfs.c: vanilla files read straight from the repack DeathRally.exe (DRPAK002), no unpack */
+void vfs_init(void);
+void vfs_hook_module(HMODULE m);
+void vfs_shutdown(void);
+
 /* ---- iat.c */
 void *iat_patch(HMODULE mod, const char *dll, const char *func, void *repl);
 

@@ -4,6 +4,12 @@ The single list of open work (see CLAUDE.md). Newest decisions first within each
 
 ## From the tracker (patatties/gamesdev-tracker, label deathrally)
 
+- [x] 0.6.2 (2026-12-17): VFS-repack (AGENTS 7.1): DRPAK002 archive with raw data + SHA-256 index/trailer,
+  VFS in SDL.dll serves the game data straight from DeathRally.exe (hooks on MSVCR71 and SDL_remedy only),
+  stub extracts only the loader subset (6 files, 1.9 MB) to %TEMP% and cleans up; self-update rewrites the
+  new format in place. Tested from another folder: VFS active, main menu reached, temp loader gone, profile
+  small.
+
 - [x] #4 (0.6.0) TwoFly: +connect <ip>[:port], +connect_lobby <id> at start, -host lan|steam with options (-name,
       -races, -money, -weapons, -tracks, -who, -password), --update-only with exit codes 0/1/2; document in README
 

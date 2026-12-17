@@ -1,0 +1,7 @@
+New
+- The one-file DeathRally.exe now reads the game data straight from the exe through a virtual filesystem; no game data is unpacked to a temporary folder any more.
+
+Changed
+- At start the exe checks the SHA-256 of its index and of every file inside it, and reports a damaged exe at once.
+- Only the small loader set (the game exe and its DLLs, about 2 MB) is written to a temporary folder; it is removed when the game closes, also after a crash at the next start.
+- Self-update rewrites the exe in place with fresh hashes; the game data stays as it is.

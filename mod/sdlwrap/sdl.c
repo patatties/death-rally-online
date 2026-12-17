@@ -26,6 +26,7 @@ static void *real(const char *name)
                         "Install Death Rally Online again (install.cmd).", "Death Rally", MB_ICONERROR);
             ExitProcess(1);
         }
+        vfs_hook_module(g_real);                  /* SDL_RWFromFile reads the game data: serve from the archive */
     }
     return (void *)GetProcAddress(g_real, name);
 }

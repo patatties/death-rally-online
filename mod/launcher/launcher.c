@@ -22,6 +22,7 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <tlhelp32.h>
+#include <bcrypt.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -40,10 +41,14 @@
 
 static char g_self[MAX_PATH], g_run[MAX_PATH], g_profile[MAX_PATH];
 static HANDLE g_pak;
-static pak_footer g_ft;
-static pak_entry *g_ent;
+static pak_trailer g_ft;
+typedef struct { uint64_t off, size, mtime; uint8_t sha[32]; } pent;
+static pent *g_ent;
+static uint32_t g_count;
 static char **g_name;
 static char g_fill_file[MAX_PATH]; static DWORD g_fill_err;
+static int g_loader_files; static uint64_t g_loader_bytes; static DWORD g_loader_ms;
+static DWORD g_verify_ms; static int g_arc_files; static uint64_t g_arc_bytes;
 
 static BOOL g_update_only;                       /* --update-only: update, then exit (0/1/2), never a message box */
 static void game_log(const char *fmt, ...);
@@ -103,28 +108,116 @@ static void clean_old_runs(const char *temp)    /* run folders of crashed sessio
     FindClose(h);
 }
 
+/* ---- SHA-256 of a range of the archive (streamed with Cng) ---- */
+static BOOL hash_range(uint64_t off, uint64_t len, BYTE out[32])
+{
+    BCRYPT_ALG_HANDLE alg = NULL;
+    BCRYPT_HASH_HANDLE h = NULL;
+    BOOL ok = FALSE, made = FALSE;
+    BYTE *buf = malloc(1u << 20);
+    if (!buf) return FALSE;
+    if (BCryptOpenAlgorithmProvider(&alg, BCRYPT_SHA256_ALGORITHM, NULL, 0) == 0) {
+        if (BCryptCreateHash(alg, &h, NULL, 0, NULL, 0, 0) == 0) {
+            made = TRUE;
+            ok = TRUE;
+            for (uint64_t done = 0; ok && done < len; ) {
+                DWORD k = len - done > (1u << 20) ? (1u << 20) : (DWORD)(len - done);
+                ok = read_at(off + done, buf, k) && BCryptHashData(h, buf, k, 0) == 0;
+                done += k;
+            }
+            ok = ok && BCryptFinishHash(h, out, 32, 0) == 0;
+        }
+        if (made) BCryptDestroyHash(h);
+        BCryptCloseAlgorithmProvider(alg, 0);
+    }
+    free(buf);
+    return ok;
+}
+
+static void hex_of(const BYTE *sha, char hex[65])
+{
+    for (int i = 0; i < 32; i++) sprintf(hex + 2 * i, "%02x", sha[i]);
+    hex[64] = 0;
+}
+
+static BOOL read_entry(uint32_t i, uint64_t off, void *buf, DWORD n)
+{
+    if (off > g_ent[i].size || n > g_ent[i].size - off) return FALSE;
+    return read_at(g_ft.data_off + g_ent[i].off + off, buf, n);
+}
+
+static void free_pak(void)
+{
+    if (g_name) for (uint32_t i = 0; i < g_count; i++) free(g_name[i]);
+    free(g_name); free(g_ent);
+    g_name = NULL; g_ent = NULL;
+}
+
 static void open_pak(void)
 {
+    if (g_pak && g_pak != INVALID_HANDLE_VALUE) CloseHandle(g_pak);
+    free_pak();
     g_pak = CreateFileA(g_self, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, 0, NULL);
     if (g_pak == INVALID_HANDLE_VALUE) die("Cannot read %s.", g_self);
     LARGE_INTEGER sz; GetFileSizeEx(g_pak, &sz);
-    if (!read_at(sz.QuadPart - sizeof g_ft, &g_ft, sizeof g_ft) || memcmp(g_ft.magic, PAK_MAGIC, 8))
+    uint64_t exe_size = (uint64_t)sz.QuadPart;
+    if (exe_size < PAK_TRAILER_SIZE || !read_at(exe_size - PAK_TRAILER_SIZE, &g_ft, sizeof g_ft) ||
+        memcmp(g_ft.magic, PAK_MAGIC, 8) || memcmp(g_ft.end_magic, PAK_END, 8) || g_ft.format != PAK_FORMAT ||
+        g_ft.trailer_size != PAK_TRAILER_SIZE || g_ft.exe_size != exe_size ||
+        g_ft.data_off > g_ft.index_off || g_ft.index_off + g_ft.index_size + PAK_TRAILER_SIZE != exe_size ||
+        g_ft.index_size < PAK_IDX_HDR_SIZE || g_ft.index_size > (16u << 20))
         die("DeathRally.exe is damaged (no game archive inside).");
-    g_ent = malloc(g_ft.count * sizeof *g_ent);
-    g_name = malloc(g_ft.count * sizeof *g_name);
-    if (!read_at(g_ft.entries, g_ent, g_ft.count * sizeof *g_ent)) die("DeathRally.exe is damaged.");
-    for (uint32_t i = 0; i < g_ft.count; i++) {
-        g_name[i] = calloc(1, g_ent[i].name_len + 1);
-        read_at(g_ent[i].name_off, g_name[i], g_ent[i].name_len);
+    uint8_t *idx = malloc((size_t)g_ft.index_size);
+    if (!idx || !read_at(g_ft.index_off, idx, (DWORD)g_ft.index_size)) die("DeathRally.exe is damaged (cannot read the index).");
+    BYTE sha[32]; char hex[65], want[65];
+    if (upd_sha256(idx, (DWORD)g_ft.index_size, sha)) hex_of(sha, hex); else hex[0] = 0;
+    snprintf(want, sizeof want, "%s", g_ft.index_sha);
+    if (strcmp(hex, want) || memcmp(idx, PAK_IDX_MAGIC, 8) || pak_get32(idx + 8) != PAK_FORMAT)
+        die("DeathRally.exe is damaged (its file list does not match its hash).");
+    uint32_t count = pak_get32(idx + 12);
+    if (count > 4096) die("DeathRally.exe is damaged (bad file count).");
+    g_ent = calloc(count ? count : 1, sizeof *g_ent);
+    g_name = calloc(count ? count : 1, sizeof *g_name);
+    if (!g_ent || !g_name) die("Out of memory.");
+    g_count = count;
+    size_t pos = PAK_IDX_HDR_SIZE;
+    for (uint32_t i = 0; i < count; i++) {
+        if (pos + 2 > g_ft.index_size) die("DeathRally.exe is damaged (index truncated).");
+        uint32_t pl = idx[pos] | (idx[pos + 1] << 8);
+        pos += 2;
+        if (pl == 0 || pl > PAK_MAX_PATH || pos + pl + 8 + 8 + 8 + 32 > g_ft.index_size) die("DeathRally.exe is damaged (index truncated).");
+        g_name[i] = malloc(pl + 1);
+        if (!g_name[i]) die("Out of memory.");
+        memcpy(g_name[i], idx + pos, pl); g_name[i][pl] = 0; pos += pl;
+        const uint8_t *p = idx + pos;
+        g_ent[i].off = pak_get64(p); p += 8;
+        g_ent[i].size = pak_get64(p); p += 8;
+        g_ent[i].mtime = pak_get64(p); p += 8;
+        memcpy(g_ent[i].sha, p, 32);
+        pos += 8 + 8 + 8 + 32;
+        if (g_ent[i].off > g_ft.data_size || g_ent[i].size > g_ft.data_size - g_ent[i].off) die("DeathRally.exe is damaged (%s).", g_name[i]);
     }
+    free(idx);
+    if (pos != g_ft.index_size) die("DeathRally.exe is damaged (index size mismatch).");
+    /* check every file's SHA-256 at start (part of the trailer/index check) */
+    DWORD t0 = GetTickCount();
+    uint64_t total = 0;
+    for (uint32_t i = 0; i < count; i++) {
+        BYTE got[32];
+        if (!hash_range(g_ft.data_off + g_ent[i].off, g_ent[i].size, got) || memcmp(got, g_ent[i].sha, 32) != 0)
+            die("DeathRally.exe is damaged (SHA-256 mismatch for %s).", g_name[i]);
+        total += g_ent[i].size;
+    }
+    g_verify_ms = GetTickCount() - t0;
+    g_arc_files = (int)count;
+    g_arc_bytes = total;
 }
 
 static void close_pak(void)
 {
-    CloseHandle(g_pak);
-    for (uint32_t i = 0; i < g_ft.count; i++) free(g_name[i]);
-    free(g_name); free(g_ent);
-    g_name = NULL; g_ent = NULL;
+    if (g_pak && g_pak != INVALID_HANDLE_VALUE) CloseHandle(g_pak);
+    g_pak = NULL;
+    free_pak();
 }
 
 static BOOL extract(uint32_t i, const char *to)
@@ -136,7 +229,7 @@ static BOOL extract(uint32_t i, const char *to)
     BOOL ok = b != NULL;
     for (uint64_t done = 0; ok && done < g_ent[i].size; ) {
         DWORD k = g_ent[i].size - done > BUF ? BUF : (DWORD)(g_ent[i].size - done), w = 0;
-        if (!read_at(g_ent[i].data_off + done, b, k)) die("DeathRally.exe is damaged (%s).", g_name[i]);
+        if (!read_entry(i, done, b, k)) die("DeathRally.exe is damaged (%s).", g_name[i]);
         ok = WriteFile(f, b, k, &w, NULL) && w == k;
         done += k;
     }
@@ -166,16 +259,35 @@ static DWORD running_from(const char *dir)
     return found;
 }
 
-/* clears `run` and writes the game into it; FALSE when a file cannot be written (in use) */
+/* the loader subset: what Windows needs on real disk before the game starts (dr.exe and the DLLs);
+ * all game data stays in the exe and is served by the VFS in SDL.dll (AGENTS 7.1) */
+static BOOL has_ext_ci(const char *name, const char *ext)
+{
+    size_t n = strlen(name), e = strlen(ext);
+    return n > e && !_stricmp(name + n - e, ext);
+}
+static BOOL is_loader_file(const char *name)
+{
+    if (strchr(name, '\\') || strchr(name, '/')) return FALSE;
+    return has_ext_ci(name, ".exe") || has_ext_ci(name, ".dll");
+}
+
+/* clears `run` and writes the loader subset into it; FALSE when a file cannot be written (in use) */
 static BOOL fill_run(const char *run)
 {
+    DWORD t0 = GetTickCount();
     delete_tree(run);
     CreateDirectoryA(run, NULL);
-    for (uint32_t i = 0; i < g_ft.count; i++) {
+    g_loader_files = 0; g_loader_bytes = 0;
+    for (uint32_t i = 0; i < g_count; i++) {
+        if (!is_loader_file(g_name[i])) continue;
         char p[MAX_PATH]; snprintf(p, sizeof p, "%s\\%s", run, g_name[i]);
         mkdirs(p);
-        if ((g_ent[i].flags & PAK_EXTRACT) && !extract(i, p)) { g_fill_err = GetLastError(); snprintf(g_fill_file, sizeof g_fill_file, "%s", p); return FALSE; }
+        if (!extract(i, p)) { g_fill_err = GetLastError(); snprintf(g_fill_file, sizeof g_fill_file, "%s", p); return FALSE; }
+        g_loader_files++;
+        g_loader_bytes += g_ent[i].size;
     }
+    g_loader_ms = GetTickCount() - t0;
     return TRUE;
 }
 
@@ -258,10 +370,10 @@ static BOOL on_found(const char *version)       /* worker thread: the main threa
 static char g_own_ver[32] = DR_VERSION;
 static void own_version(void)
 {
-    for (uint32_t i = 0; i < g_ft.count; i++) {
+    for (uint32_t i = 0; i < g_count; i++) {
         if (_stricmp(g_name[i], "SDL.dll") || g_ent[i].size > MAX_ZIP) continue;
         uint8_t *b = malloc(g_ent[i].size + 1);
-        if (b && read_at(g_ent[i].data_off, b, g_ent[i].size)) {
+        if (b && read_entry(i, 0, b, g_ent[i].size)) {
             static const char key[] = "DRONLINE-VERSION=";
             for (uint32_t k = 0; k + sizeof key + 1 < g_ent[i].size; k++) {
                 if (b[k] != 'D' || memcmp(b + k, key, sizeof key - 1)) continue;
@@ -391,10 +503,68 @@ static const char *g_mod_files[] = { "SDL.dll", "steam_api.dll" };
 
 /* Rewrites this exe with the kept version's mod files in its archive (written as DeathRally.exe.dronline-new,
  * then swapped in: a running exe can be renamed, this one becomes DeathRally.exe.<pid>.dronline-old, deleted at
- * a later start). The launcher part and Remedy's files are copied as they are. A mod file the archive does not
- * hold yet (steam_api.dll in an exe of 0.3.x) is added. FALSE: this exe is unchanged.
- * (Launchers before 0.5.2 only replaced the files they had, so their exes never got steam_api.dll; their
- * SDL.dll 0.5.2+ writes its own copy into the run folder, mod/sdlwrap/steam.c.) */
+ * a later start). The stub (launcher) and Remedy's files are copied as they are; the data is written raw again
+ * with the DRPAK002 index/trailer and fresh SHA-256 hashes. A mod file the archive does not hold yet
+ * (steam_api.dll in an exe of 0.3.x) is added. FALSE: this exe is unchanged. */
+static int find_entry_name(const char *name)
+{
+    for (uint32_t i = 0; i < g_count; i++) if (!_stricmp(g_name[i], name)) return (int)i;
+    return -1;
+}
+
+static BOOL verify_new_exe(const char *path, uint64_t expect_size, const char *version)
+{
+    HANDLE in = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+    BOOL ok = in != INVALID_HANDLE_VALUE;
+    LARGE_INTEGER sz, li; DWORD got = 0;
+    pak_trailer t;
+    uint8_t *idx = NULL;
+    if (!ok) return FALSE;
+    ok = GetFileSizeEx(in, &sz) && (uint64_t)sz.QuadPart == expect_size && expect_size >= PAK_TRAILER_SIZE;
+    if (ok) {
+        li.QuadPart = (LONGLONG)(expect_size - PAK_TRAILER_SIZE);
+        ok = SetFilePointerEx(in, li, NULL, FILE_BEGIN) && ReadFile(in, &t, sizeof t, &got, NULL) && got == sizeof t &&
+             !memcmp(t.magic, PAK_MAGIC, 8) && !memcmp(t.end_magic, PAK_END, 8) && t.format == PAK_FORMAT && t.exe_size == expect_size;
+    }
+    if (ok) {
+        idx = malloc((size_t)t.index_size);
+        ok = idx && t.index_size >= PAK_IDX_HDR_SIZE &&
+             SetFilePointerEx(in, (LARGE_INTEGER){ (LONGLONG)t.index_off }, NULL, FILE_BEGIN) &&
+             ReadFile(in, idx, (DWORD)t.index_size, &got, NULL) && got == (DWORD)t.index_size;
+        if (ok) {
+            BYTE sha[32]; char hex[65];
+            ok = upd_sha256(idx, (DWORD)t.index_size, sha);
+            if (ok) { hex_of(sha, hex); ok = !strcmp(hex, t.index_sha) && !memcmp(idx, PAK_IDX_MAGIC, 8) && pak_get32(idx + 8) == PAK_FORMAT; }
+        }
+    }
+    if (ok) {                                            /* the new SDL.dll, with its version marker */
+        size_t pos = PAK_IDX_HDR_SIZE; uint32_t count = pak_get32(idx + 12); int found = 0;
+        for (uint32_t i = 0; i < count && ok; i++) {
+            char nm[PAK_MAX_PATH + 1];
+            uint32_t pl;
+            uint64_t off, size;
+            if (pos + 2 > t.index_size) { ok = FALSE; break; }
+            pl = idx[pos] | (idx[pos + 1] << 8); pos += 2;
+            if (pl == 0 || pl > PAK_MAX_PATH || pos + pl + 56 > t.index_size) { ok = FALSE; break; }
+            memcpy(nm, idx + pos, pl); nm[pl] = 0; pos += pl;
+            off = pak_get64(idx + pos); size = pak_get64(idx + pos + 8);
+            pos += 56;
+            if (!_stricmp(nm, "SDL.dll")) {
+                uint8_t *d = malloc(size ? (size_t)size : 1);
+                ok = d && SetFilePointerEx(in, (LARGE_INTEGER){ (LONGLONG)(t.data_off + off) }, NULL, FILE_BEGIN) &&
+                     ReadFile(in, d, (DWORD)size, &got, NULL) && got == (DWORD)size && upd_dll_bytes_ok(d, (DWORD)size, version);
+                free(d);
+                found = 1;
+            }
+        }
+        if (ok && !found) ok = FALSE;
+    }
+    free(idx);
+    CloseHandle(in);
+    if (!ok) SetLastError(ERROR_INVALID_DATA);
+    return ok;
+}
+
 static BOOL rewrite_exe(const char *version)
 {
     uint8_t *repl[N_MOD_FILES] = { 0 }; DWORD repl_size[N_MOD_FILES] = { 0 };
@@ -419,83 +589,91 @@ static BOOL rewrite_exe(const char *version)
         return FALSE;
     }
     BOOL ok = TRUE;
-    uint64_t pos = 0, first = (uint64_t)-1;
-    for (uint32_t i = 0; i < g_ft.count; i++) if (g_ent[i].data_off < first) first = g_ent[i].data_off;
-    for (uint32_t i = 0; i < g_ft.count; i++) if (g_ent[i].name_off < first) first = g_ent[i].name_off;
+    uint64_t pos = 0;
     const DWORD BUF = 1u << 20;
     uint8_t *buf = malloc(BUF);
+    ok = buf != NULL;
     #define PUT(p, n) do { DWORD w_ = 0; if (ok && !(WriteFile(out, (p), (n), &w_, NULL) && w_ == (n))) ok = FALSE; pos += (n); } while (0)
     #define COPY(off, n) do { uint64_t o_ = (off), left_ = (n); while (ok && left_) { DWORD k_ = left_ > BUF ? BUF : (DWORD)left_; \
         if (!read_at(o_, buf, k_)) { ok = FALSE; break; } PUT(buf, k_); o_ += k_; left_ -= k_; } } while (0)
-    ok = buf != NULL;
-    COPY(0, first);                                            /* the launcher */
+    COPY(0, g_ft.data_off);                                   /* the stub (launcher) */
+    uint64_t data_start = pos;
     int add[N_MOD_FILES], nadd = 0;                           /* mod files new to the archive */
     for (int k = 0; k < N_MOD_FILES; k++) {
-        BOOL have = FALSE;
-        for (uint32_t i = 0; i < g_ft.count; i++) if (!_stricmp(g_name[i], g_mod_files[k])) have = TRUE;
+        BOOL have = find_entry_name(g_mod_files[k]) >= 0;
         if (!have && repl[k]) add[nadd++] = k;
     }
-    uint32_t total = g_ft.count + (uint32_t)nadd;
-    pak_entry *ne = malloc(total * sizeof *ne);
-    if (!ne) ok = FALSE;
-    for (uint32_t i = 0; ok && i < g_ft.count; i++) {          /* the files, the mod's new */
-        ne[i] = g_ent[i];
-        ne[i].data_off = pos;
+    uint32_t total = g_count + (uint32_t)nadd;
+    pent *ne = calloc(total ? total : 1, sizeof *ne);
+    char **nname = calloc(total ? total : 1, sizeof *nname);
+    if (!ne || !nname) ok = FALSE;
+    for (uint32_t i = 0; ok && i < g_count; i++) {          /* the files, the mod's new */
         int r = -1;
         for (int k = 0; k < N_MOD_FILES; k++) if (!_stricmp(g_name[i], g_mod_files[k])) r = k;
-        if (r >= 0 && repl[r]) { PUT(repl[r], repl_size[r]); ne[i].data_size = ne[i].size = repl_size[r]; }
-        else COPY(g_ent[i].data_off, g_ent[i].size);
+        ne[i].off = pos - data_start;
+        ne[i].mtime = g_ent[i].mtime;
+        if (r >= 0 && repl[r]) {
+            PUT(repl[r], repl_size[r]);
+            ne[i].size = repl_size[r];
+            if (!upd_sha256(repl[r], repl_size[r], ne[i].sha)) ok = FALSE;
+        } else {
+            COPY(g_ft.data_off + g_ent[i].off, g_ent[i].size);
+            ne[i].size = g_ent[i].size;
+            memcpy(ne[i].sha, g_ent[i].sha, 32);
+        }
+        nname[i] = _strdup(g_name[i]);
+        if (!nname[i]) ok = FALSE;
     }
     for (int a = 0; ok && a < nadd; a++) {                     /* the added files */
-        pak_entry *e = &ne[g_ft.count + a];
-        memset(e, 0, sizeof *e);
-        e->flags = PAK_EXTRACT; e->data_off = pos;
-        e->name_len = (uint16_t)strlen(g_mod_files[add[a]]);
-        e->data_size = e->size = repl_size[add[a]];
+        pent *e = &ne[g_count + a];
+        e->off = pos - data_start;
+        e->mtime = 0;
+        e->size = repl_size[add[a]];
         PUT(repl[add[a]], repl_size[add[a]]);
+        if (!upd_sha256(repl[add[a]], repl_size[add[a]], e->sha)) ok = FALSE;
+        nname[g_count + a] = _strdup(g_mod_files[add[a]]);
+        if (!nname[g_count + a]) ok = FALSE;
         upd_file_log("update: %s added to the exe", g_mod_files[add[a]]);
     }
-    for (uint32_t i = 0; ok && i < total; i++) {               /* names */
-        ne[i].name_off = (uint32_t)pos;
-        if (i < g_ft.count) PUT(g_name[i], g_ent[i].name_len);
-        else PUT(g_mod_files[add[i - g_ft.count]], ne[i].name_len);
-    }
-    pak_footer ft = g_ft;
-    ft.entries = pos; ft.count = total;
-    if (ok) PUT(ne, total * sizeof *ne);
-    if (ok) PUT(&ft, sizeof ft);
+    size_t idx_cap = PAK_IDX_HDR_SIZE;
+    for (uint32_t i = 0; ok && i < total; i++) idx_cap += 2 + strlen(nname[i]) + 58;
+    uint8_t *idx = ok ? malloc(idx_cap) : NULL;
+    size_t ip = PAK_IDX_HDR_SIZE;
+    pak_trailer ft = g_ft;
+    if (ok && idx) {
+        memcpy(idx, PAK_IDX_MAGIC, 8); pak_put32(idx + 8, PAK_FORMAT); pak_put32(idx + 12, total);
+        for (uint32_t i = 0; i < total; i++) {
+            size_t nl = strlen(nname[i]);
+            idx[ip++] = (uint8_t)nl; idx[ip++] = (uint8_t)(nl >> 8);
+            memcpy(idx + ip, nname[i], nl); ip += nl;
+            pak_put64(idx + ip, ne[i].off); ip += 8;
+            pak_put64(idx + ip, ne[i].size); ip += 8;
+            pak_put64(idx + ip, ne[i].mtime); ip += 8;
+            memcpy(idx + ip, ne[i].sha, 32); ip += 32;
+        }
+        BYTE sha[32];
+        if (upd_sha256(idx, (DWORD)ip, sha)) {
+            hex_of(sha, ft.index_sha);
+            memcpy(ft.build_id, sha, 16);
+        } else ok = FALSE;
+        ft.data_off = data_start;
+        ft.data_size = pos - data_start;
+        ft.index_off = pos;
+        ft.index_size = ip;
+        snprintf(ft.mod_version, sizeof ft.mod_version, "%s", version);
+        ft.exe_size = pos + ip + PAK_TRAILER_SIZE;
+        PUT(idx, ip);
+        PUT(&ft, sizeof ft);
+    } else ok = FALSE;
     #undef PUT
     #undef COPY
     if (ok && !FlushFileBuffers(out)) ok = FALSE;
     CloseHandle(out);
-    free(buf); free(ne);
+    free(buf); free(idx); free(ne);
+    if (nname) for (uint32_t i = 0; i < total; i++) free(nname[i]);
+    free(nname);
     for (int i = 0; i < N_MOD_FILES; i++) free(repl[i]);
-    if (ok) {                                                  /* read back: footer, table and the new SDL.dll */
-        HANDLE in = CreateFileA(neu, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
-        ok = in != INVALID_HANDLE_VALUE;
-        if (ok) {
-            LARGE_INTEGER sz; pak_footer f2; DWORD got = 0;
-            OVERLAPPED ov = { 0 };
-            ok = GetFileSizeEx(in, &sz) && (uint64_t)sz.QuadPart == pos;
-            uint64_t at = pos - sizeof f2; ov.Offset = (DWORD)at; ov.OffsetHigh = (DWORD)(at >> 32);
-            ok = ok && ReadFile(in, &f2, sizeof f2, &got, &ov) && got == sizeof f2 && !memcmp(f2.magic, PAK_MAGIC, 8) && f2.count == total;
-            pak_entry *e2 = ok ? malloc(f2.count * sizeof *e2) : NULL;
-            ov.Offset = (DWORD)f2.entries; ov.OffsetHigh = (DWORD)(f2.entries >> 32);
-            ok = ok && e2 && ReadFile(in, e2, f2.count * sizeof *e2, &got, &ov) && got == f2.count * sizeof *e2;
-            for (uint32_t i = 0; ok && i < f2.count; i++) {
-                if (e2[i].data_off + e2[i].size > f2.entries || (i < g_ft.count && e2[i].name_len != g_ent[i].name_len)) ok = FALSE;
-                else if (i < g_ft.count && !_stricmp(g_name[i], "SDL.dll")) {
-                    uint8_t *d = malloc(e2[i].size ? e2[i].size : 1);
-                    ov.Offset = (DWORD)e2[i].data_off; ov.OffsetHigh = (DWORD)(e2[i].data_off >> 32);
-                    ok = d && ReadFile(in, d, e2[i].size, &got, &ov) && got == e2[i].size && upd_dll_bytes_ok(d, e2[i].size, version);
-                    free(d);
-                }
-            }
-            free(e2);
-            CloseHandle(in);
-        }
-        if (!ok) SetLastError(ERROR_INVALID_DATA);
-    }
+    if (ok) ok = verify_new_exe(neu, ft.exe_size, version);
     if (!ok) { upd_file_log("update: writing %s failed (error %lu): the update runs from the cache", neu, GetLastError()); DeleteFileA(neu); return FALSE; }
     if (!MoveFileExA(g_self, old, 0)) {
         upd_file_log("update: cannot rename %s (error %lu): the update runs from the cache", g_self, GetLastError());
@@ -538,7 +716,7 @@ static BOOL apply_update(const char *version)
         if (GetFileAttributesA(from) == INVALID_FILE_ATTRIBUTES) continue;
         if (!CopyFileA(from, to, FALSE)) {
             upd_file_log("update: cannot copy %s into %s (error %lu)", from, g_run, GetLastError());
-            for (uint32_t k = 0; k < g_ft.count; k++)
+            for (uint32_t k = 0; k < g_count; k++)
                 for (int j = 0; j < N_MOD_FILES; j++)
                     if (!_stricmp(g_name[k], g_mod_files[j])) { char p[MAX_PATH]; snprintf(p, sizeof p, "%s\\%s", g_run, g_name[k]); extract(k, p); }
             return FALSE;
@@ -587,7 +765,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show)
                  code == 2 ? g_upd_status : code == 1 ? (g_fetch_result == UPD_OFFLINE ? "no answer from GitHub (offline?)" : "the update failed, see update\\update.log")
                  : use[0] ? "updated (the new version is used from the next start)" : g_fetch_result == UPD_GOT ? "updated" : "up to date", code);
         if (g_upd_logf) { upd_file_log("update-only: exit %d", code); fclose(g_upd_logf); g_upd_logf = NULL; }
-        CloseHandle(g_pak);
+        close_pak();
         return code;
     }
 
@@ -609,7 +787,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show)
         if (!fill_run(g_run)) { delete_tree(g_run); die("Cannot write %s (error %lu).", g_fill_file, g_fill_err); }
     }
     if (use[0] && !apply_update(use)) snprintf(g_upd_status, sizeof g_upd_status, "On (could not apply %s)", use);
-    CloseHandle(g_pak);
+    close_pak();
     if (g_upd_logf && !g_worker_alive) { fclose(g_upd_logf); g_upd_logf = NULL; }
 
     SetEnvironmentVariableA("DR_PAK", g_self);                 /* SDL.dll: the one-file build (no folder update) */
@@ -646,5 +824,8 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show)
         Sleep(250);
     }
     if (held != INVALID_HANDLE_VALUE) CloseHandle(held);
+    game_log("DeathRally.exe: archive %d files, %.1f MB, SHA-256 verified in %lu ms; loader subset %d files, %.1f KB to %%TEMP%% in %lu ms; game data served from the exe by the VFS (no unpack), temp loader dir removed",
+             g_arc_files, (double)g_arc_bytes / 1048576.0, (unsigned long)g_verify_ms, g_loader_files,
+             (double)g_loader_bytes / 1024.0, (unsigned long)g_loader_ms);
     return 0;
 }

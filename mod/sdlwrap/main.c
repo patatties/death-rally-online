@@ -211,7 +211,7 @@ static void set_dpi_aware(void)
 
 BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID res)
 {
-    if (reason == DLL_PROCESS_DETACH) { log_close(res != NULL); return TRUE; }
+    if (reason == DLL_PROCESS_DETACH) { vfs_shutdown(); log_close(res != NULL); return TRUE; }
     if (reason != DLL_PROCESS_ATTACH) return TRUE;
     DisableThreadLibraryCalls(inst);
     log_init();
@@ -237,6 +237,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID res)
     g_log_append = g_args.update_only;
     log_open();                     /* log_level / log_folder from settings.ini; the lines above go in first */
     set_dpi_aware();
+    vfs_init();                     /* repack archive (DR_PAK): hooks on MSVCR71 before dr.exe reads anything */
     profile_hook();                 /* now: dr.exe may read dr.cfg before SDL_Init */
     if (g_test) test_init();
     /* the other hooks read settings the pre-launcher may change: SDL_Init, after its window (late_init) */
