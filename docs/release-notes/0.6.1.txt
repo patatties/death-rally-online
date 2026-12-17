@@ -1,0 +1,5 @@
+New
+- DeathRally.exe now shows its version in the Windows file properties.
+
+Changed
+- The project now lives in the C:\DEV\GamesDev\death-rally layout; the OneDrive copy is built from the same release.

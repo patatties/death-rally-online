@@ -12,7 +12,7 @@
 param(
     [switch]$NoBuild,
     [switch]$Publish,
-    [string]$Dest = 'W:\Death Rally'
+    [string]$Dest = (Join-Path (Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path)) 'repack\dist')
 )
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path -Parent $PSScriptRoot

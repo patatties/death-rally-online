@@ -23,7 +23,7 @@ $version = (Get-Content (Join-Path $mod 'VERSION') -Raw).Trim()
 
 # ---- toolchain: portable llvm-mingw (not in git)
 $cc = $null
-foreach ($d in (Join-Path $mod 'tools\llvm-mingw'), $env:LLVM_MINGW, 'C:\Users\peter\Downloads\FIFA 98\mod\tools\llvm-mingw') {
+foreach ($d in (Join-Path $mod 'tools\llvm-mingw'), $env:LLVM_MINGW, 'C:\DEV\GamesDev\_tools\llvm-mingw') {
     if ($d -and (Test-Path -LiteralPath "$d\bin\i686-w64-mingw32-clang.exe")) { $cc = Join-Path $d 'bin\i686-w64-mingw32-clang.exe'; break }
 }
 if (-not $cc) { throw 'llvm-mingw not found: unpack an llvm-mingw ucrt-x86_64 release to mod\tools\llvm-mingw or set LLVM_MINGW' }
@@ -58,7 +58,41 @@ Write-Host "built SDL.dll $version"
 $ico = Join-Path $build 'launcher.ico'
 Copy-Item (Join-Path $GameSource 'DR.ICO') $ico -Force -ErrorAction SilentlyContinue
 $rc = Join-Path $build 'launcher.rc'
-if (Test-Path $ico) { Set-Content $rc '1 ICON "launcher.ico"' -Encoding ASCII } else { Set-Content $rc '' -Encoding ASCII }
+$vv = @($version -split '\.' | ForEach-Object { [int]($_ -replace '[^0-9].*$', '') })
+while ($vv.Count -lt 4) { $vv += 0 }
+$verNum = $vv[0..3] -join ','
+$iconLine = if (Test-Path $ico) { '1 ICON "launcher.ico"' } else { '' }
+$rcText = @"
+$iconLine
+1 VERSIONINFO
+FILEVERSION $verNum
+PRODUCTVERSION $verNum
+FILEFLAGSMASK 0x3fL
+FILEFLAGS 0x0L
+FILEOS 0x40004L
+FILETYPE 0x1L
+FILESUBTYPE 0x0L
+BEGIN
+  BLOCK "StringFileInfo"
+  BEGIN
+    BLOCK "040904B0"
+    BEGIN
+      VALUE "CompanyName", "patatties"
+      VALUE "FileDescription", "DeathRally.exe - Death Rally Online"
+      VALUE "FileVersion", "$version"
+      VALUE "InternalName", "DeathRally"
+      VALUE "OriginalFilename", "DeathRally.exe"
+      VALUE "ProductName", "Death Rally Online"
+      VALUE "ProductVersion", "$version"
+    END
+  END
+  BLOCK "VarFileInfo"
+  BEGIN
+    VALUE "Translation", 0x409, 1200
+  END
+END
+"@
+Set-Content $rc $rcText -Encoding ASCII
 $res = Join-Path $build 'launcher-res.o'
 Push-Location $build
 & $windres $rc -O coff -o $res

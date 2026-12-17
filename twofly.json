@@ -1,0 +1,16 @@
+{
+  "id": "death-rally",
+  "title": "Death Rally",
+  "type": "mod",
+  "version": "0.6.1",
+  "requires_vanilla": {
+    "files": ["dr.exe"],
+    "sha256": { "dr.exe": "54FE789FACA583D67B8E73E7C58908F3F1468C5C8F75942239A60483AE9BE58C" },
+    "source": "Steam Death Rally (Classic) app 358270 install (dr.exe, 365,952 bytes)"
+  },
+  "entry": "dr.exe",
+  "mod_asset": "death-rally-online-<version>.zip (SDL.dll + steam_api.dll; install.cmd installs into the Steam game folder)",
+  "update": { "provider": "github-releases", "repo": "patatties/death-rally-online" },
+  "save_dir": "%DOCUMENTS%\\My Games\\Death Rally",
+  "multiplayer": { "lan": true, "steam": true, "steam_app_id": 480 }
+}

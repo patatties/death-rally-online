@@ -9,6 +9,8 @@ The single list of open work (see CLAUDE.md). Newest decisions first within each
 
 - [x] #19 English release notes per release (What's new in TwoFly): docs/release-notes/<version>.txt, required by
       mod\release.ps1 -Publish; notes of v0.1.0 to v0.6.0 rewritten (text only)
+- [x] 0.6.1 (2026-12-17): version info resource in DeathRally.exe, twofly.json in mod and repack, project moved to
+      C:\DEV\GamesDev\death-rally (repack\dist), released from the new workplace
 
 ## Waiting for Peter
 
