@@ -77,10 +77,36 @@ $lines = foreach ($f in $stageZip, $stageStub, $stageTwofly) {
     '{0}  {1}' -f (Get-FileHash $f -Algorithm SHA256).Hash.ToLowerInvariant(), (Split-Path -Leaf $f)
 }
 [IO.File]::WriteAllText($stageSums, (($lines -join "`n") + "`n"), (New-Object Text.UTF8Encoding $false))
-$ErrorActionPreference = 'Continue'
-$head = git -C $repo rev-parse --short HEAD 2>$null
+function Get-GitHead([string]$r) {
+    $ErrorActionPreference = 'Continue'
+    $h = $null
+    try { $h = & git -C $r rev-parse --short HEAD 2>$null } catch { $h = $null }
+    if ($LASTEXITCODE -eq 0 -and $h) { return "$h".Trim() }
+    # git.exe may not be runnable from here: read the ref directly
+    try {
+        $gd = Join-Path $r '.git'
+        if (Test-Path -LiteralPath $gd -PathType Leaf) {
+            $m = Select-String -LiteralPath $gd -Pattern '^gitdir:\s*(.+)$'
+            if ($m) { $gd = Join-Path $r $m.Matches[0].Groups[1].Value.Trim() }
+        }
+        $line = (Get-Content -LiteralPath (Join-Path $gd 'HEAD') -Raw).Trim()
+        if ($line -match '^ref:\s*(.+)$') {
+            $ref = $Matches[1].Trim()
+            $rp = Join-Path $gd $ref
+            if (Test-Path -LiteralPath $rp) { return (Get-Content -LiteralPath $rp -Raw).Trim().Substring(0, 7) }
+            $packed = Join-Path $gd 'packed-refs'
+            if (Test-Path -LiteralPath $packed) {
+                foreach ($l in Get-Content -LiteralPath $packed) {
+                    if ($l -match '^([0-9a-f]{40})\s+(\S+)$' -and $Matches[2] -eq $ref) { return $Matches[1].Substring(0, 7) }
+                }
+            }
+        } elseif ($line -match '^[0-9a-f]{40}$') { return $line.Substring(0, 7) }
+    } catch {}
+    return ''
+}
+$head = Get-GitHead $repo
 $ErrorActionPreference = 'Stop'
-$commit = if ($head) { $head.Trim() } else { 'uncommitted' }
+$commit = if ($head) { $head } else { 'uncommitted' }
 $notes = ((Get-Content $whatsNew -Raw -Encoding UTF8).Trim()) + "`n`n" +
     "Install: mod only, no game files. Get Death Rally (Classic) free on Steam, unzip this, run install.cmd (see the README). Installed mods and DeathRally.exe update themselves to it at their next start. Build $commit."
 [IO.File]::WriteAllText((Join-Path $stage 'notes.txt'), $notes, (New-Object Text.UTF8Encoding $false))
