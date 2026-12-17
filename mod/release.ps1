@@ -12,7 +12,7 @@
 param(
     [switch]$NoBuild,
     [switch]$Publish,
-    [string]$Dest = (Join-Path (Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path)) 'repack\dist')
+    [string]$Dest = (Join-Path (Split-Path -Parent (Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path))) 'repack\dist')
 )
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path -Parent $PSScriptRoot
@@ -74,7 +74,10 @@ if ($Publish) {
     }
     # git writes progress to stderr; under 'Stop' Windows PowerShell turns that into a terminating error
     $ErrorActionPreference = 'Continue'
-    git -C $repo push -u origin main dev 2>&1 | ForEach-Object { "$_" }
+    $devRef = git -C $repo show-ref --verify --quiet refs/heads/dev
+    $devOffice = ($LASTEXITCODE -eq 0)
+    $refs = @('main'); if ($devOffice) { $refs += 'dev' }
+    git -C $repo push -u origin $refs 2>&1 | ForEach-Object { "$_" }
     $pushed = $LASTEXITCODE -eq 0
     $ErrorActionPreference = 'Stop'
     if (-not $pushed) { throw 'push failed' }
