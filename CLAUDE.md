@@ -94,3 +94,13 @@ first open item (through sub-agents).
   game. `mod\test\update-test.ps1` tests both self-updaters against a local fake GitHub.
   - Never test while the user plays; the helper only touches processes with a test marker (`dist\test\dr-test-<pid>.run`).
   - Never use the game's `-nosound` (it crashes when a key skips the intro).
+
+## Every change: goal, test and proof
+
+Applies to every change to this game, big or small (full text: `C:\DEV\GamesDev\AGENTS.md` §8b). Write it down before you start (in the sub-agent brief and `work\notes\<topic>.md` or the commit/PR body) and carry it out afterwards:
+
+1. **Goal** — what observable result must demonstrably get better for the user or player (behaviour and feel, not "improve X"), and which goal of this session and of the game does it serve? State the metric that improves, what existing behaviour must not change, and what is out of scope. Add nothing the user did not ask for that cannot show why the game gets better: a new option, button or screen usually makes the game worse.
+2. **Test** — the concrete check(s) with expected result (measurement, log line, screenshot, test command, exe/repack test, self-update proof or a real click sequence on the build), plus the regression test for the core the change can touch (startup, main menu, host/join, saves, updater, existing tests). "Works" or "looks good" without an observation is not a test.
+3. **Proof** — run the test on the real product (not just a unit test or mock), record the result (before/after, commands, logs, screenshot paths) and judge honestly whether the game or UI got worse. Test failed or it got busier, slower or needlessly complex: do not ship — revert or redesign, and say so.
+
+**Done = written goal + executed test + delivered proof.** Without those three a change is not done, even if it compiles and the tests are green.
