@@ -1,0 +1,2 @@
+Changed
+- The mod file SDL.dll is digitally signed. Nothing changed in the game itself.

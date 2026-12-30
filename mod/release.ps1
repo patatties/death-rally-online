@@ -37,7 +37,7 @@ if ($Publish) {
     if ($relExists) { throw "v$version is published already: raise mod\VERSION" }
 }
 
-if (-not $NoBuild) { & (Join-Path $PSScriptRoot 'build.ps1') }
+if (-not $NoBuild) { & (Join-Path $PSScriptRoot 'build.ps1') -Sign }
 foreach ($f in $zip, $stub, $exe, $twofly) { if (-not (Test-Path $f)) { throw "$f was not built or missing" } }
 
 $tf = Get-Content $twofly -Raw | ConvertFrom-Json

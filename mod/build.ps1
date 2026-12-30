@@ -10,7 +10,9 @@
 param(
     [string]$GameSource = 'C:\Program Files (x86)\Steam\steamapps\common\Death Rally\Death Rally',
     [switch]$Fresh,
-    [switch]$NoExe
+    [switch]$NoExe,
+    [switch]$Sign,          # a release: sign our SDL.dll before it is packed
+    [string]$SignTool = "C:\DEV\GamesDev\twofly\tools\sign.ps1"
 )
 $ErrorActionPreference = 'Stop'
 $mod = Split-Path -Parent $MyInvocation.MyCommand.Path
@@ -52,6 +54,12 @@ Set-Content (Join-Path $build 'scalemodes.h') @(
 $src = @(Get-ChildItem (Join-Path $mod 'sdlwrap\*.c') | ForEach-Object FullName) + (Join-Path $mod 'common\updcore.c')
 # -I mod\steam: steam.c builds Valve's steam_api.dll into SDL.dll (.incbin), written out when the file is missing
 Invoke-CC 'SDL.dll' ($cflags + @('-shared', "-I$(Join-Path $mod 'common')", "-I$(Join-Path $mod 'steam')", "-I$build", '-o', $sdl) + $src + @((Join-Path $mod 'sdlwrap\SDL.def'), '-lopengl32', '-lwinhttp', '-lbcrypt', '-lshell32', '-lws2_32', '-lwinmm', '-lgdi32', '-lole32', '-luuid', '-lcomctl32'))
+if ($Sign) {
+    # Our own program is signed before anything is packed or hashed: every byte written to it later breaks the signature.
+    # Valve's steam_api.dll inside it keeps Valve's own signature.
+    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $SignTool $sdl
+    if ($LASTEXITCODE) { throw "signing failed or is not set up (exit $LASTEXITCODE): no release without signatures" }
+}
 Write-Host "built SDL.dll $version"
 
 # ---- 2. the one-file launcher stub
