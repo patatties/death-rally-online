@@ -104,3 +104,12 @@ Applies to every change to this game, big or small (full text: `C:\DEV\GamesDev\
 3. **Proof** — run the test on the real product (not just a unit test or mock), record the result (before/after, commands, logs, screenshot paths) and judge honestly whether the game or UI got worse. Test failed or it got busier, slower or needlessly complex: do not ship — revert or redesign, and say so.
 
 **Done = written goal + executed test + delivered proof.** Without those three a change is not done, even if it compiles and the tests are green.
+
+## Performance: high fps, no stutter, low latency
+
+Core requirement for every game, on Windows and on the Mac (full rule, limits and method: `C:\DEV\GamesDev\AGENTS.md` 5.5).
+
+- Frame budget = 1000 / refresh rate of the display. p99 frame time stays inside it; no frame over 50 ms once loading is done; at most 1 picture queued.
+- Never slower than the original or the previous release. When a change touches rendering, input, sound, loading, hooks or the runtime, measure before and after on the same fixed route: 1% low, p95, p99 and the longest frame, not only average fps.
+- The mod picks the right settings itself; the player sets nothing. Measure the cause first, then fix it.
+- Record the result in this game's `work\notes\prestaties.md`.
