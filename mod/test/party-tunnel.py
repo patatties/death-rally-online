@@ -7,11 +7,11 @@ pairs, game = {}, {}
 for n in range(1, count + 1):
     a = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); a.bind(("127.0.0.1", first + n))
     b = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); b.bind(("127.77.0.%d" % (n + 1), 0))
-    for s in (a, b): s.ioctl(0x9800000C, False)  # no "connection reset" for a port that is closed
     pairs[a] = (b, True); pairs[b] = (a, False)
 while True:
     for s in select.select(list(pairs), [], [])[0]:
-        data, sender = s.recvfrom(4096)
+        try: data, sender = s.recvfrom(4096)
+        except ConnectionResetError: continue  # nobody on that port (yet)
         other, from_joiner = pairs[s]
         if from_joiner:
             game[s] = sender
