@@ -97,7 +97,7 @@ class SI(C.Structure):
     _fields_ = [('cb', W.DWORD), ('r', W.LPWSTR), ('desktop', W.LPWSTR), ('title', W.LPWSTR), ('x', W.DWORD * 7), ('flags', W.DWORD), ('show', W.WORD), ('r2', W.WORD), ('r3', C.c_void_p), ('h', W.HANDLE * 3)]
 class PI(C.Structure): _fields_ = [('p', W.HANDLE), ('t', W.HANDLE), ('pid', W.DWORD), ('tid', W.DWORD)]
 k32, u32 = C.WinDLL('kernel32', use_last_error=True), C.WinDLL('user32', use_last_error=True)
-u32.CreateDesktopW.restype = k32.OpenProcess.restype = W.HANDLE; u32.CreateDesktopW.argtypes = [W.LPCWSTR, C.c_void_p, C.c_void_p, W.DWORD, W.DWORD, C.c_void_p]
+u32.CreateDesktopW.restype = k32.OpenProcess.restype = k32.CreateFileW.restype = W.HANDLE; k32.CreateFileW.argtypes = [W.LPCWSTR, W.DWORD, W.DWORD, C.c_void_p, W.DWORD, W.DWORD, W.HANDLE]; u32.CreateDesktopW.argtypes = [W.LPCWSTR, C.c_void_p, C.c_void_p, W.DWORD, W.DWORD, C.c_void_p]
 k32.WaitForSingleObject.argtypes = [W.HANDLE, W.DWORD]; k32.GetExitCodeProcess.argtypes = [W.HANDLE, C.POINTER(W.DWORD)]; k32.CloseHandle.argtypes = [W.HANDLE]
 k32.QueryFullProcessImageNameW.argtypes = [W.HANDLE, W.DWORD, W.LPWSTR, C.POINTER(W.DWORD)]; k32.TerminateProcess.argtypes = [W.HANDLE, W.UINT]
 DESK = u32.CreateDesktopW('update-list-test', None, None, 0, 0x01FF | 0x000F0000, None)
@@ -155,7 +155,16 @@ class Test:
         self.text = '\n'.join((b[len(at[p]):] if p in at and b.startswith(at[p]) else b).decode('utf-8', 'replace') for p, b in new.items()); self.time = r[1]; return r[0]
     def logs(self, h): return [os.path.join(r, f) for r, _, fs in os.walk(h) for f in fs if f.endswith('.log')]
     def is_at(self, v): return version(self.exe) == v
-    def fresh(self): shutil.copyfile(self.base, self.exe); [os.remove(os.path.join(self.root, 'game', f)) for f in os.listdir(self.root + r'\game') if f != os.path.basename(self.exe)]
+    def put(self, src):      # a scanner can hold a new file of 3 GB for a while: until nobody else has it open
+        done = False
+        for _ in range(120):
+            try: done = done or bool(shutil.copyfile(src, self.exe))
+            except PermissionError: time.sleep(.5); continue
+            time.sleep(.5); h = k32.CreateFileW(self.exe, 0xC0000000, 0, None, 3, 0, None)
+            if h not in (None, W.HANDLE(-1).value): k32.CloseHandle(h); return
+        raise SystemExit(self.exe + ' stays in use')
+    def fresh(self):
+        self.put(self.base); [os.remove(os.path.join(self.root, 'game', f)) for f in os.listdir(self.root + r'\game') if f != os.path.basename(self.exe)]
     def report(self):
         if self.a.verbose or self.bad: print('\n'.join('      | ' + l[:190] for l in self.text.strip().splitlines()[-14:]))
     def updated(self, what, code, v, source=None):
@@ -204,7 +213,7 @@ class Test:
     def reset(self): running(self.root + '\\', True); self.fresh()
 
     def go(self):
-        old = version(self.a.old); print(f'{self.a.game}: {old} (players) -> {self.new[0]} -> {self.next[0]}'); shutil.copyfile(self.a.old, self.exe)
+        old = version(self.a.old); print(f'{self.a.game}: {old} (players) -> {self.new[0]} -> {self.next[0]}'); self.put(self.a.old)
         self.s.list = b''; c = self.start(self.home(), 'off', release=self.new); self.updated(f'the exe players have, {old}, from GitHub', c, self.new[0])
         if self.bad: return 1
         c = self.start(self.home(), 'off', release=self.new); left = [f for f in os.listdir(self.root + r'\game') if f != os.path.basename(self.exe)]; self.check('its next start: up to date, nothing left next to it', self.is_at(self.new[0]) and not left, left)
