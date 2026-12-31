@@ -15,11 +15,14 @@
 # (dr.exe's own "connection lost" in the race) and get back to the network page, without hanging.
 # -Party: as in a party of TwoFly: every joiner only has an address on his own PC that leads to the host (party-tunnel.py, which gives
 # each of them an address 127.90.0.<n> of his own at the host), hears no broadcast, and cannot reach the other joiners.
+# -Chat: verify guest and host F1 lines, no duplicate, and starting while a guest edits (automatic for 2-3 in -Party).
 # Needs .\mod\build.ps1 first.
-#   .\mod\test\lan2.ps1 [-Players 2..4] [-Races 1..9] [-Drop] [-Party] [-Steam [-Invite] [-Lag ms] [-Jitter ms] [-Loss %]] [-Shots folder] [-Keep]
+#   .\mod\test\lan2.ps1 [-Players 2..4] [-Races 1..9] [-Drop] [-Party] [-Chat] [-Steam [-Invite] [-Lag ms] [-Jitter ms] [-Loss %]] [-Shots folder] [-Keep]
 param([ValidateRange(2, 4)][int]$Players = 2, [ValidateRange(1, 9)][int]$Races = 2, [switch]$Drop, [string]$Shots, [switch]$Keep,
-      [switch]$Party, [switch]$Steam, [switch]$Invite, [int]$Lag = 0, [int]$Jitter = 0, [int]$Loss = 0)
+      [switch]$Party, [switch]$Chat, [switch]$Steam, [switch]$Invite, [int]$Lag = 0, [int]$Jitter = 0, [int]$Loss = 0)
 $ErrorActionPreference = 'Stop'
+if ($Party -and $Players -lt 4) { $Chat = $true }
+if ($Chat -and $Players -eq 4) { throw 'Use 2 or 3 for -Chat: a full room starts automatically.' }
 $repo = Split-Path -Parent (Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path))
 $dr = Join-Path $repo 'mod\test\dr.ps1'
 $names = 'host', 'two', 'three', 'four'
@@ -109,12 +112,23 @@ try {
     for ($i = 1; $i -lt $live; $i++) { Keys $i 'enter' }
     }
     Wait-Log 0 "lan: waiting room: $Players player"
-    if ($Party) {
+    if ($Chat) {
+        # Enter sends, F1 closes the original editor. Check the actual lines used by drawChat,
+        # not just injected keys or receipt of an unrelated lobby datagram.
         Start-Sleep 2
-        Keys 1 'f1 p i n g enter'
-        Start-Sleep 4
+        Keys 1 'f1 p i n g enter f1'
+        for ($i = 0; $i -lt $live; $i++) { Wait-Log $i 'test: chat Two ping count=1' 1 10 }
+        Keys 0 'f1 p o n g enter f1'
+        for ($i = 0; $i -lt $live; $i++) { Wait-Log $i 'test: chat Host pong count=1' 1 10 }
+        for ($i = 0; $i -lt $live; $i++) {
+            if (Log $i | Select-String 'test: chat .* count=(?!1$)|netgame started') { throw 'duplicate chat or chat Enter started the race' }
+        }
     }
     Shot 'waiting-room'
+    if ($Chat) {
+        Keys 1 'f1'   # deliberately still editing when the host starts
+        Wait-Log 1 'test: guest chat open' 2 5
+    }
     Keys 0 'enter'                                                   # start
     for ($i = 0; $i -lt $live; $i++) { Wait-Log $i 'lan: netgame started' }
     for ($r = 1; $r -le $Races; $r++) {
@@ -181,6 +195,6 @@ try {
     if ($tunnel -and -not $tunnel.HasExited) { $tunnel.Kill(); $null = $tunnel.WaitForExit(3000) }
     'DR_LAN_LOOPBACK', 'DR_LAN_PORT', 'DR_LAN_TRACKS', 'DR_LAN_TEST_FINISH', 'DR_FAKE_STEAM', 'DR_FAKE_LAG', 'DR_FAKE_JITTER', 'DR_FAKE_LOSS', 'DR_FAKE_STEAM_NAME', 'DR_FAKE_JOIN_REQUEST' | ForEach-Object { Remove-Item "env:$_" -ErrorAction SilentlyContinue }
 }
-if (-not $ok) { 'FAIL' }
+if (-not $ok) { throw 'FAIL' }
 elseif ($Drop) { "PASS: the dropped player was reported on $live machine(s), all back on the network page" }
 else { "PASS: $Players players, $Races race(s) over $kind$(if ($Party) { ' through a party tunnel' })$(if ($Steam) { " (fake, lag $Lag ms, jitter $Jitter ms, loss $Loss%$(if ($Invite) { ', joined by invite' }))" }), same finishes and standings on every machine" }

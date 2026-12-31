@@ -2,7 +2,7 @@
 
 The single list of open work (see CLAUDE.md). Newest decisions first within each section.
 
-- [ ] 0.6.5 candidate: F1 in the waiting room did not show a typed line on any of three clients. Check input and display before shipping.
+- [ ] 0.6.5: native F1 dispatch restored in custom menus. Before shipping verify -Chat on LAN and -Party with three players, including screenshots and a start during chat.
 
 ## From the tracker (patatties/gamesdev-tracker, label deathrally)
 

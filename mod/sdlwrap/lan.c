@@ -154,6 +154,7 @@ static BOOL g_auto_name;                       /* this connect skips the name di
 static BOOL g_menu_reached;                    /* dr.exe asked for the main menu choice (the intro is over) */
 static int intro_skip(SDL_Event *ev);
 static BOOL g_on_page;                         /* runMenu(2) is running */
+static BOOL g_guest_chat;                      /* guest inside the modal native editor */
 static int g_inject;                           /* 1: Esc down due, 2: Esc up due */
 static BOOL g_injected;                        /* the Esc was ours: the network page handles the invite */
 
@@ -164,6 +165,12 @@ int lan_inject(void *sdl_event)
     SDL_Event *ev = sdl_event;
     if (g_auto && !g_menu_reached && intro_skip(ev)) return 1;
     if (!g_inject && g_on_page && !g_injected && net_has_invite() && !net_in_session()) { g_inject = 1; g_injected = TRUE; }
+    /* The network worker can accept a start or a close while the guest is typing.
+     * Let the native editor unwind once through its usual SDL Esc path. */
+    if (!g_inject && g_guest_chat && net_join_state() != NJ_IN) {
+        g_guest_chat = FALSE;
+        g_inject = 1;
+    }
     if (!g_inject) return 0;
     memset(ev, 0, sizeof *ev);
     ev->key.type = g_inject == 1 ? SDL_KEYDOWN : SDL_KEYUP; ev->key.state = g_inject == 1;
@@ -383,6 +390,36 @@ static void pick_tracks(NetSettings *s)
     }
 }
 
+/* Like the original menu at 0x431294: menuIdle services incoming lines, but the
+ * menu itself must dispatch F1. The native editor sends on Enter and stays open
+ * until F1/Esc. Never leak that key into the surrounding menu. */
+static int lobby_key(BOOL joining)
+{
+    int k = (uint8_t)getScanCode();   /* only AL is defined */
+    if (k != SC_F1 || !connected()) return k;
+    if (joining && net_join_state() != NJ_IN) return 0;
+    g_guest_chat = joining;
+    if (g_test && joining) dr_log("test: guest chat open");
+    editChat();
+    g_guest_chat = FALSE;
+    flush_keys();
+    return 0;
+}
+
+/* Check what drawChat actually reads, never log arbitrary player text. */
+static void test_lobby_lines(void)
+{
+    static const char *const probes[] = { "<Two> ping", "<Host> pong" };
+    static int seen[2];
+    for (int p = 0; p < 2; p++) {
+        int count = 0;
+        for (int i = 0; i < 22; i++)
+            if (!_strnicmp(CHAT_LINES + 150 * i, probes[p], strlen(probes[p]) + 1)) count++;
+        if (count != seen[p] && count) dr_log("test: chat %s count=%d", p ? "Host pong" : "Two ping", count);
+        seen[p] = count;
+    }
+}
+
 /* the waiting room: who has joined; Enter starts (2+ players), Esc closes. TRUE: the game started */
 static BOOL host_wait(NetSettings *s)
 {
@@ -421,7 +458,8 @@ static BOOL host_wait(NetSettings *s)
             presentScreen();
             dr_log("lan: waiting room: %d player(s)", n);
         }
-        int k = getScanCode();
+        if (g_test) test_lobby_lines();
+        int k = lobby_key(FALSE);
         if (k) dr_dbg("lan: waiting room: key 0x%02x, %d player(s)", k, n);
         if (k == SC_ESC) break;
         if (k == SC_F2 && steam) { if (!steam_invite_overlay()) dr_log("lan: no lobby yet for the invite dialog"); }
@@ -511,7 +549,8 @@ static BOOL join_wait(const NetGame *g)
             text(TRUE, x + 20, y + 176, "Press ESC to leave.");
             presentScreen();
         }
-        if (getScanCode() == SC_ESC) { net_join_leave(); flush_keys(); return FALSE; }
+        if (g_test) test_lobby_lines();
+        if (lobby_key(TRUE) == SC_ESC) { net_join_leave(); flush_keys(); return FALSE; }
     }
     flush_keys();
     game_start();
@@ -602,7 +641,7 @@ static void join_game(BOOL auto_invite)
             text(FALSE, x + 20, steam ? y + 222 : y + 166, "Arrows choose, ENTER joins, ESC goes back.");
             presentScreen();
         }
-        int k = getScanCode();
+        int k = lobby_key(FALSE);
         if (k == SC_ESC) break;
         if (k == SC_UP && sel > 0) sel--;
         if (k == SC_DOWN && sel + 1 < n) sel++;
@@ -838,7 +877,8 @@ void lan_hook(void)
         dr_log("lan: multiplayer off (settings.ini)%s", g_args.action ? ": the command line join/host is ignored" : "");
         return;
     }
-    if (!bytes_are(0x42f4f1, "c6 05 f1 57 44 00 00") || !bytes_are(0x439da0, "c6 05 f1 57 44 00 00") ||
+    if (!bytes_are(0x42ccf0, "81 ec 44 01 00 00 53 55 56") ||
+        !bytes_are(0x42f4f1, "c6 05 f1 57 44 00 00") || !bytes_are(0x439da0, "c6 05 f1 57 44 00 00") ||
         !bytes_are(0x43a7ae, "c6 05 f1 57 44 00 00") || !bytes_are(0x43abd4, "b3 a9 43 00")) {
         dr_log("lan: dr.exe is not the expected build, multiplayer off");
         return;

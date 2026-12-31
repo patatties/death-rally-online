@@ -83,6 +83,7 @@ typedef struct { uint16_t write_p, read_p; uint8_t data[0x1000]; } NetPage;
 #define clearRect       ((void (__cdecl *)(int x, int y, int w, int h))0x41a7a0)
 #define drawText        ((void (__cdecl *)(void *font, const void *props, const char *s, int offset))0x41a2d0)
 #define bigTextWidth    ((int (__cdecl *)(const char *s))0x41fbd0)
+#define editChat        ((void (__cdecl *)(void))0x42ccf0)
 #define drawChat        ((void (__cdecl *)(void))0x41e810)
 #define sendMessage     ((void (__cdecl *)(const void *buf, int len, int type))0x41ea70)
 #define recvMessage     ((int (__cdecl *)(void *buf, int type))0x41eb80)
@@ -106,6 +107,7 @@ typedef struct { uint16_t write_p, read_p; uint8_t data[0x1000]; } NetPage;
 #define AT(x, y)        ((y) * 640 + (x))
 
 /* scan codes */
+#define SC_F1 0x3b
 #define SC_ESC 0x01
 #define SC_ENTER 0x1c
 #define SC_UP 0x48

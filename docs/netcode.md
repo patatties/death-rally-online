@@ -164,7 +164,10 @@ that was padding: `PROTO` stays 3). Between two joiners of whom one is marked th
 (`pass_on`), only between two players of the running netgame and only from the address that belongs to the sender. On an ordinary
 LAN nobody is marked and everybody sends straight to everybody, as before. When the host leaves, those joiners lose each other too.
 Lobby packets also travel directly to the host and from there to the registered peers; duplicate sequences are ignored.
-The waiting-room F1 input still needs verification: a packet arriving does not prove a typed line appears.
+The custom waiting rooms and game list must dispatch scan 0x3b themselves, like the stock menu at 0x431294.
+`menuIdle` receives lines but does not open the editor. The original editor (0x42ccf0) sends on Enter; F1/Esc closes it.
+`lan2.ps1 -Chat` checks the native lines on every client and starts while a guest is still editing. Check the waiting-room
+screenshots as well: receipt of an unrelated lobby datagram alone does not count.
 
 ## 3b. Steam (0.4.0)
 
