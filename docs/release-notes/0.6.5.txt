@@ -1,5 +1,6 @@
 Fixed
-Party races with three or four players can route race traffic through the host.
+- Party races with three or four players can route race traffic through the host.
+- F1 opens chat in the waiting room and game list. Enter sends a line; F1 or Esc returns to the menu.
 
 Changed
-Updates check a signed release list first and fall back to GitHub.
+- Updates check a signed release list first and fall back to GitHub.

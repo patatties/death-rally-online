@@ -2,7 +2,7 @@
 
 The single list of open work (see CLAUDE.md). Newest decisions first within each section.
 
-- [ ] 0.6.5: native F1 dispatch restored in custom menus. Before shipping verify -Chat on LAN and -Party with three players, including screenshots and a start during chat.
+- [x] 0.6.5: native F1 in the waiting rooms and game list. LAN (2) and local party tunnel (3): each player saw both lines once, the race started with chat open and all scores matched.
 
 ## From the tracker (patatties/gamesdev-tracker, label deathrally)
 
@@ -27,7 +27,7 @@ The single list of open work (see CLAUDE.md). Newest decisions first within each
 
 - [x] A party of TwoFly with 3 or 4 players: who reaches only the host (his address at the host is 127.x) is marked in the
       start packet, and the host passes the packets of such players on to each other. Test: mod\test\lan2.ps1 -Party.
-      Needs a release: TwoFly offers the game in a party from 0.6.5.
+      TwoFly offers the game in a party from 0.6.5.
 
 ## Waiting for Peter
 
