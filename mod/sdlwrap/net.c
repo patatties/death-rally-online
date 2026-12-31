@@ -46,7 +46,7 @@ typedef struct { Hdr h; uint32_t seq; uint8_t data[1]; } PktLobby;
 typedef struct { Hdr h; char name[12]; uint8_t players, open, races, weapons; int32_t money; char version[16]; uint8_t locked, pad2[3]; } PktAdvert;
 typedef struct { Hdr h; char name[12]; uint64_t pw; } PktJoin;   /* pw: hash of the -password, 0 none */
 typedef struct { Hdr h; uint8_t n, pad[3]; uint32_t ids[NET_MAXP]; char names[NET_MAXP][12]; NetSettings s; } PktRoster;
-typedef struct { uint32_t ip; uint16_t port; uint8_t kind, pad; uint64_t sid; } WireAddr;
+typedef struct { uint32_t ip; uint16_t port; uint8_t kind, via_host; uint64_t sid; } WireAddr;   /* via_host: only the host can reach this player (0.6.5) */
 typedef struct { Hdr h; NetSettings s; uint8_t n, pad[3]; uint32_t ids[NET_MAXP]; char names[NET_MAXP][12]; WireAddr addr[NET_MAXP]; } PktStart;
 typedef struct { Hdr h; uint32_t seq, ack, sack; uint8_t kind; uint16_t len; uint8_t data[1]; } PktData;
 typedef struct { Hdr h; uint32_t ack, sack; } PktAck;
@@ -473,12 +473,16 @@ static void session_begin(const PktStart *st, int my_slot, const NetAddr *host_a
     g_bar_seq = 0; g_bar_active = FALSE; g_bar_done_slot = -1;
     memset(g_last_len, 0, sizeof g_last_len);
     g_host_norder = 0; g_host_order_new = FALSE;
+    int via = 0;
     for (int i = 0; i < g_count; i++) {
         Peer *p = &g_peer[i];
         p->id = st->ids[i];
         memcpy(p->name, st->names[i], 11);
         if (i == my_slot) continue;
         p->addr = addr_of_wire(&st->addr[i]);
+        /* a player in a party reaches the host only, and the others reach him only through the host */
+        if (host_addr && host_addr->kind == NET_LAN && i && (st->addr[i].via_host || st->addr[my_slot].via_host)) { p->addr = *host_addr; via++; }
+        else
         /* the host saw this member on loopback: it runs on the host's PC, which we reach at host_addr */
         if (host_addr && is_loopback(&p->addr) && host_addr->kind == NET_LAN && !is_loopback(host_addr)) p->addr.ip = host_addr->ip;
         p->tx = calloc(TXWIN, sizeof(TxPkt)); p->rxo = calloc(RXWIN, sizeof(RxPkt)); p->q = malloc(QSZ);
@@ -490,6 +494,7 @@ static void session_begin(const PktStart *st, int my_slot, const NetAddr *host_a
     if (OWN_ADDR_PTR) my_address(my_slot, g_id, OWN_ADDR_PTR);   /* what the pre-race barrier sends */
     LeaveCriticalSection(&g_cs);
     dr_log("net: netgame session (%s): %d players, we are slot %d", g_mode == NET_STEAM ? "Steam" : "LAN", g_count, my_slot);
+    if (via) dr_log("net: %d player(s) through the host", via);
 }
 
 void net_session_end(void)
@@ -582,6 +587,7 @@ BOOL net_host_start(const NetSettings *s)
     for (int i = 0; i < g_nmembers; i++) {
         st->ids[i] = g_members[i].id; memcpy(st->names[i], g_members[i].name, 12);
         st->addr[i] = wire_of(&g_members[i].addr);
+        st->addr[i].via_host = i && is_loopback(&g_members[i].addr);   /* another program on this PC brings him (TwoFly's party): the others do not have it */
     }
     memset(g_start_acked, 0, sizeof g_start_acked);
     g_start_acked[0] = TRUE;
@@ -763,12 +769,24 @@ static void dbg_summary(void)
     memset(g_dbg_count, 0, sizeof g_dbg_count);
 }
 
+/* host of a LAN netgame: a packet of one player for another, who cannot reach each other (WireAddr.via_host) */
+static void pass_on(const Hdr *h, const uint8_t *buf, int n, const NetAddr *from)
+{
+    if (!g_session || g_my_slot || g_mode != NET_LAN) return;
+    const Peer *a = NULL, *b = NULL;
+    for (int i = 1; i < g_count; i++) {
+        if (g_peer[i].id == h->from) a = &g_peer[i];
+        if (g_peer[i].id == h->to) b = &g_peer[i];
+    }
+    if (a && b && a != b && addr_eq(&a->addr, from)) send_to(&b->addr, buf, n);
+}
+
 static void on_packet(const uint8_t *buf, int n, const NetAddr *from)
 {
     if (n < (int)sizeof(Hdr)) return;
     const Hdr *h = (const Hdr *)buf;
     if (memcmp(h->magic, "DRL", 3) || h->proto != PROTO || h->from == g_id) return;
-    if (h->to && h->to != g_id) return;
+    if (h->to && h->to != g_id) { pass_on(h, buf, n, from); return; }
     if (DR_DEBUG_ON) dbg_packet(h, n, from);
     switch (h->type) {
     case T_LOBBY: {

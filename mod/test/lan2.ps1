@@ -13,10 +13,12 @@
 # before every race, "net: final racers" at the end); these must be the same on all machines.
 # -Drop: the last player's game is killed during the first race; the others must report the lost connection
 # (dr.exe's own "connection lost" in the race) and get back to the network page, without hanging.
+# -Party: as in a party of TwoFly: every joiner only has an address on his own PC that leads to the host (party-tunnel.py, which gives
+# each of them an address 127.77.0.<n> of his own at the host), hears no broadcast, and cannot reach the other joiners.
 # Needs .\mod\build.ps1 first.
-#   .\mod\test\lan2.ps1 [-Players 2..4] [-Races 1..9] [-Drop] [-Steam [-Invite] [-Lag ms] [-Jitter ms] [-Loss %]] [-Shots folder] [-Keep]
+#   .\mod\test\lan2.ps1 [-Players 2..4] [-Races 1..9] [-Drop] [-Party] [-Steam [-Invite] [-Lag ms] [-Jitter ms] [-Loss %]] [-Shots folder] [-Keep]
 param([ValidateRange(2, 4)][int]$Players = 2, [ValidateRange(1, 9)][int]$Races = 2, [switch]$Drop, [string]$Shots, [switch]$Keep,
-      [switch]$Steam, [switch]$Invite, [int]$Lag = 0, [int]$Jitter = 0, [int]$Loss = 0)
+      [switch]$Party, [switch]$Steam, [switch]$Invite, [int]$Lag = 0, [int]$Jitter = 0, [int]$Loss = 0)
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path -Parent (Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path))
 $dr = Join-Path $repo 'mod\test\dr.ps1'
@@ -56,16 +58,24 @@ function Step([string]$s) { "{0:HH:mm:ss} {1}" -f (Get-Date), $s }
 
 $ids = @()
 $ok = $true
+$tunnel = $null
+if ($Party) { $tunnel = Start-Process python -ArgumentList "`"$repo\mod\test\party-tunnel.py`" 20700 20800 $($Players - 1)" -WindowStyle Hidden -PassThru }
 try {
     foreach ($p in $profiles) {
         New-Item -ItemType Directory -Force $p | Out-Null
         Remove-Item (Join-Path $p 'dr-online.log') -ErrorAction SilentlyContinue
         $i = $ids.Count
         if ($Steam) { $env:DR_FAKE_STEAM_NAME = "Fake-$($names[$i])"; $env:DR_FAKE_JOIN_REQUEST = $(if ($Invite -and $i -gt 0) { '1' } else { '0' }) }
-        $line = & $dr start -ProfileDir $p
+        $more = ''
+        if ($Party) {
+            $env:DR_LAN_PORT = "$(20700 + 10 * $i)"                   # a joiner looks on other ports than the host: he does not hear him
+            $more = $(if ($i) { "+connect 127.0.0.1:$(20800 + $i) -name $($names[$i])" } else { "-host lan -name host -races $Races" })
+        }
+        $line = & $dr start -ProfileDir $p -GameArgs $more
         if ($line -notmatch 'pid (\d+)') { throw "start failed: $line" }
         $ids += [int]$Matches[1]
     }
+    if (-not $Party) {
     Start-Sleep 3
     for ($k = 0; $k -lt 5; $k++) { for ($i = 0; $i -lt $live; $i++) { Keys $i 'esc' }; Start-Sleep 3 }
     Step "main menu -> Multiplayer Race -> $kind Game -> driver licence"
@@ -84,6 +94,7 @@ try {
     Start-Sleep 3
     Shot 'join-list'
     for ($i = 1; $i -lt $live; $i++) { Keys $i 'enter' }
+    }
     Wait-Log 0 "lan: waiting room: $Players player"
     Shot 'waiting-room'
     Keys 0 'enter'                                                   # start
@@ -149,8 +160,9 @@ try {
         if ($l | Select-String 'CRASH') { $ok = $false; "  ^ CRASH" }
     }
     if (-not $Keep) { & $dr stop | Out-Null }
+    if ($tunnel) { Stop-Process -Id $tunnel.Id -Force -ErrorAction SilentlyContinue }
     'DR_LAN_LOOPBACK', 'DR_LAN_PORT', 'DR_LAN_TRACKS', 'DR_LAN_TEST_FINISH', 'DR_FAKE_STEAM', 'DR_FAKE_LAG', 'DR_FAKE_JITTER', 'DR_FAKE_LOSS', 'DR_FAKE_STEAM_NAME', 'DR_FAKE_JOIN_REQUEST' | ForEach-Object { Remove-Item "env:$_" -ErrorAction SilentlyContinue }
 }
 if (-not $ok) { 'FAIL' }
 elseif ($Drop) { "PASS: the dropped player was reported on $live machine(s), all back on the network page" }
-else { "PASS: $Players players, $Races race(s) over $kind$(if ($Steam) { " (fake, lag $Lag ms, jitter $Jitter ms, loss $Loss%$(if ($Invite) { ', joined by invite' }))" }), same finishes and standings on every machine" }
+else { "PASS: $Players players, $Races race(s) over $kind$(if ($Party) { ' through a party tunnel' })$(if ($Steam) { " (fake, lag $Lag ms, jitter $Jitter ms, loss $Loss%$(if ($Invite) { ', joined by invite' }))" }), same finishes and standings on every machine" }

@@ -23,6 +23,10 @@ The single list of open work (see CLAUDE.md). Newest decisions first within each
 - [x] 0.6.1 (2026-12-17): version info resource in DeathRally.exe, twofly.json in mod and repack, project moved to
       C:\DEV\GamesDev\death-rally (repack\dist), released from the new workplace
 
+- [x] A party of TwoFly with 3 or 4 players: who reaches only the host (his address at the host is 127.x) is marked in the
+      start packet, and the host passes the packets of such players on to each other. Test: mod\test\lan2.ps1 -Party.
+      Needs a release: TwoFly offers the game in a party from 0.6.5.
+
 ## Waiting for Peter
 
 - [ ] Go for the public repo `patatties/death-rally-online` and the first release v0.1.0

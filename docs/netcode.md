@@ -156,6 +156,15 @@ name, the standings before each race and at the end; the test compares them betw
 .\mod\test\lan2.ps1 -Players 3 -Drop         PASS: the dropped player was reported on 2 machine(s)
 ```
 
+## 3a. Players who only reach the host (0.6.5)
+
+In a party of TwoFly every joiner has an address on his own PC that leads to the host, and the host sees him as `127.77.0.<n>`. The
+other joiners cannot use that address. So the host marks members with a loopback address in `T_START` (`WireAddr.via_host`, a byte
+that was padding: `PROTO` stays 3). Between two joiners of whom one is marked the packets go to the host, which sends them on by `Hdr.to`
+(`pass_on`), only between two players of the running netgame and only from the address that belongs to the sender. On an ordinary
+LAN nobody is marked and everybody sends straight to everybody, as before. When the host leaves, those joiners lose each other too.
+The chat of the lobby is still a broadcast and does not reach a party.
+
 ## 3b. Steam (0.4.0)
 
 Same transport, same dr.exe flow; only the datagram carrier and the game list change. `mod/sdlwrap/steam.c`
