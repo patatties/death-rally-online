@@ -9,14 +9,14 @@
  * to the profile, %USERPROFILE%\Documents\My Games\Death Rally (built from %USERPROFILE%, not the shell's
  * Documents folder, which OneDrive may redirect and sync between PCs). So the exe itself is stateless.
  *
- * Self-update: before the game starts, the launcher asks GitHub for the releases of the public repo
- * patatties/death-rally-online. A newer death-rally-online-<version>.zip is downloaded and checked (GitHub's
+ * Self-update: before the game starts, the launcher asks our signed update list for the newest release of the public repo
+ * patatties/death-rally-online, and GitHub when there is no list (mod/common/updatelist.h). A newer death-rally-online-<version>.zip is downloaded and checked (GitHub's
  * SHA-256 digest, CRCs, the version marker in its SDL.dll; mod/common/updcore.c) and its SDL.dll is kept in
  * <profile>\update\<version>. The newest kept version above our own is then written into this exe itself
  * (rewrite_exe: DeathRally.exe.dronline-new, swapped in by renaming), so DeathRally.exe is that version from then
  * on; where the exe cannot be changed, the file goes over the run folder's instead. Remedy's files never come
  * from the internet: they stay the ones inside this exe. A small window says so while a download runs; offline
- * or slow (4 s), the game starts as it is. Off: settings.ini "update=off" or a file "no-update" in the profile,
+ * or slow (about 10 s for the list and GitHub together), the game starts as it is. Off: settings.ini "update=off" or a file "no-update" in the profile,
  * DR_NOUPDATE=1, test mode (DR_TEST=1) unless DR_UPDATE_URL points at a test server.
  */
 #define WIN32_LEAN_AND_MEAN
@@ -400,7 +400,7 @@ static DWORD WINAPI fetch_thread(void *arg)
     ZFile files[MAX_FILES], stub; int nf = 0;
     char have[32];                                /* a version kept already is not downloaded again */
     if (!upd_cache_best(g_upd_root, g_own_ver, have)) lstrcpynA(have, g_own_ver, sizeof have);
-    g_fetch_result = upd_fetch(api, have, version, files, &nf, &stub, 4000, on_found, NULL);
+    g_fetch_result = upd_fetch(api, have, version, files, &nf, &stub, g_update_only, on_found, NULL);
     if (g_fetch_result == UPD_GOT) {
         if (!upd_cache_store(g_upd_root, version, files, nf, &stub)) g_fetch_result = UPD_FAILED;
         for (int i = 0; i < nf; i++) free(files[i].data);
@@ -456,7 +456,7 @@ static void self_update(char use[32])
     if (setting_is("update", "off")) { lstrcpynA(g_upd_status, "Off (settings.ini)", sizeof g_upd_status); return; }
     if (test && !GetEnvironmentVariableA("DR_UPDATE_URL", NULL, 0)) { lstrcpynA(g_upd_status, "Off (test mode)", sizeof g_upd_status); return; }
     upd_allow_http = test;
-    upd_agent = L"death-rally-online-launcher/" WSTR(DR_VERSION_RAW);
+    lstrcpynA(upd_list_dir, g_upd_root, sizeof upd_list_dir);
     CreateDirectoryA(g_upd_root, NULL);
     snprintf(p, sizeof p, "%s\\update.log", g_upd_root);
     g_upd_logf = fopen(p, "w");
@@ -471,12 +471,13 @@ static void self_update(char use[32])
     HANDLE t = CreateThread(NULL, 0, fetch_thread, NULL, 0, NULL);
     HWND wnd = NULL;
     if (t) {
-        /* GitHub gets 4 s in all to answer; once a download runs (the window shows), up to 90 s */
+        /* the update list and GitHub together get about 10 s when they are silent or slow (updatelist.h, Http);
+         * once a download runs (the window shows), up to 90 s */
         DWORD start = GetTickCount();
         BOOL late = FALSE;
         for (;;) {
             /* --update-only: no window, and the check is waited for (as long as the download takes) */
-            DWORD spent = GetTickCount() - start, limit = g_update_only ? 300000 : wnd ? 90000 : 4000;
+            DWORD spent = GetTickCount() - start, limit = g_update_only ? 300000 : wnd ? 90000 : 12000;
             if (spent >= limit) { late = TRUE; break; }
             DWORD r = MsgWaitForMultipleObjects(1, &t, FALSE, limit - spent, QS_ALLINPUT);
             if (r != WAIT_OBJECT_0 + 1) { late = r != WAIT_OBJECT_0; break; }
@@ -488,7 +489,7 @@ static void self_update(char use[32])
         if (late && WaitForSingleObject(t, 0) == WAIT_TIMEOUT) {
             g_worker_alive = TRUE;                    /* it goes on while the game runs; what it keeps applies next start */
             if (wnd) { upd_file_log("update: download still running after 90 s, starting without it"); g_fetch_result = UPD_FAILED; }
-            else { upd_file_log("update: no answer within 4 s, starting without waiting"); g_fetch_result = UPD_OFFLINE; }
+            else { upd_file_log("update: no answer within 12 s, starting without waiting"); g_fetch_result = UPD_OFFLINE; }
         }
         else CloseHandle(t);
     }

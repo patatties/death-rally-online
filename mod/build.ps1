@@ -40,6 +40,13 @@ function Invoke-CC([string]$what, [string[]]$ccArgs) {
 }
 $cflags = '-O2', '-Wall', '-Wextra', '-Wno-unused-parameter', '-Wno-missing-field-initializers', '-static', '-s', "-DDR_VERSION_RAW=$version"
 
+# the signed update list (common\updatelist.h, C++), for SDL.dll and the launcher
+$updlist = Join-Path $build 'updlist.o'
+$ErrorActionPreference = 'Continue'
+& ($cc -replace 'clang\.exe$', 'clang++.exe') -O2 -Wall -Wextra -Wno-unused-function -c -o $updlist (Join-Path $mod 'common\updlist.cpp') 2>&1 | ForEach-Object { Write-Host "$_" }
+$ErrorActionPreference = 'Stop'
+if ($LASTEXITCODE -ne 0) { throw 'updlist.cpp build failed' }
+
 # ---- 1. SDL.dll (our wrapper; Remedy's SDL.dll becomes SDL_remedy.dll)
 $sdl = Join-Path $build 'SDL.dll'
 # the scaling values and their default, read from scale.c for the pre-launcher's list (prelaunch.c)
@@ -53,7 +60,7 @@ Set-Content (Join-Path $build 'scalemodes.h') @(
     "#define SCALE_MODE_DEFAULT $($m2.Groups[1].Value)") -Encoding ASCII
 $src = @(Get-ChildItem (Join-Path $mod 'sdlwrap\*.c') | ForEach-Object FullName) + (Join-Path $mod 'common\updcore.c')
 # -I mod\steam: steam.c builds Valve's steam_api.dll into SDL.dll (.incbin), written out when the file is missing
-Invoke-CC 'SDL.dll' ($cflags + @('-shared', "-I$(Join-Path $mod 'common')", "-I$(Join-Path $mod 'steam')", "-I$build", '-o', $sdl) + $src + @((Join-Path $mod 'sdlwrap\SDL.def'), '-lopengl32', '-lwinhttp', '-lbcrypt', '-lshell32', '-lws2_32', '-lwinmm', '-lgdi32', '-lole32', '-luuid', '-lcomctl32'))
+Invoke-CC 'SDL.dll' ($cflags + @('-shared', "-I$(Join-Path $mod 'common')", "-I$(Join-Path $mod 'steam')", "-I$build", '-o', $sdl) + $src + @($updlist, (Join-Path $mod 'sdlwrap\SDL.def'), '-lopengl32', '-lwinhttp', '-lbcrypt', '-lshell32', '-lws2_32', '-lwinmm', '-lgdi32', '-lole32', '-luuid', '-lcomctl32', '-lc++', '-lunwind'))
 if ($Sign) {
     # Our own program is signed before anything is packed or hashed: every byte written to it later breaks the signature.
     # Valve's steam_api.dll inside it keeps Valve's own signature.
@@ -107,7 +114,7 @@ Push-Location $build
 Pop-Location
 if ($LASTEXITCODE -ne 0) { throw 'windres failed' }
 $stub = Join-Path $build 'DeathRally-launcher.exe'
-Invoke-CC 'launcher' ($cflags + @('-mwindows', "-I$(Join-Path $mod 'common')", '-o', $stub, (Join-Path $mod 'launcher\launcher.c'), (Join-Path $mod 'common\updcore.c'), $res, '-lshell32', '-lwinhttp', '-lbcrypt'))
+Invoke-CC 'launcher' ($cflags + @('-mwindows', "-I$(Join-Path $mod 'common')", '-o', $stub, (Join-Path $mod 'launcher\launcher.c'), (Join-Path $mod 'common\updcore.c'), $updlist, $res, '-lshell32', '-lwinhttp', '-lbcrypt', '-lc++', '-lunwind'))
 Write-Host 'built DeathRally-launcher.exe'
 # the public release asset: our launcher/updater stub (no Remedy files inside)
 Copy-Item $stub (Join-Path $dist "death-rally-repack-stub-$version.exe") -Force

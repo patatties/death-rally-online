@@ -1,6 +1,6 @@
 /* update.c - self-update of the mod installed in a player's own Death Rally folder (the Steam game).
  *
- * At start (SDL_Init), a background thread asks GitHub for the latest release of patatties/death-rally-online;
+ * At start (SDL_Init), a background thread asks our signed update list, else GitHub (mod/common/updatelist.h), for the latest release of patatties/death-rally-online;
  * the game never waits for it. A newer death-rally-online-<version>.zip is downloaded and checked (mod/common/
  * updcore.c: GitHub's SHA-256 digest, every entry's CRC, and the marker "DRONLINE-VERSION=<version>" in its
  * SDL.dll). Then every file of the zip that differs from ours is written as <name>.dronline-new and swapped in:
@@ -120,7 +120,7 @@ static BOOL install(ZFile *files, int nf)
 }
 
 /* the check and the install: 0 up to date or installed, 1 failed (offline, a bad download, cannot write) */
-static int check_and_install(void)
+static int check_and_install(BOOL patient)
 {
     char lockp[MAX_PATH];
     path_in_game(lockp, sizeof lockp, "dronline-update.lock");
@@ -138,9 +138,9 @@ static int check_and_install(void)
     dr_dbg("update: asking %s (we are %s)", api, DR_VERSION);
     upd_log = dr_log;
     upd_allow_http = g_test;
-    upd_agent = L"death-rally-online-updater/" WSTR(DR_VERSION_RAW);
+    snprintf(upd_list_dir, sizeof upd_list_dir, "%s\\update", g_profile);
     ZFile files[MAX_FILES];
-    int nf = 0, r = upd_fetch(api, DR_VERSION, version, files, &nf, NULL, 4000, NULL, NULL), code = 1;
+    int nf = 0, r = upd_fetch(api, DR_VERSION, version, files, &nf, NULL, patient, NULL, NULL), code = 1;
     dr_dbg("update: result %d%s%s, %d file(s)", r, r == UPD_GOT ? ", version " : "", r == UPD_GOT ? version : "", nf);
     if (r == UPD_CURRENT) code = 0;
     if (r == UPD_GOT) {
@@ -155,7 +155,7 @@ static DWORD WINAPI update_thread(void *arg)
 {
     (void)arg;
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
-    check_and_install();
+    check_and_install(FALSE);
     return 0;
 }
 
@@ -191,7 +191,7 @@ int update_only(void)
     if (g_single) { dr_log("update-only: dr.exe of the one-file build: DeathRally.exe --update-only updates it"); code = 1; }
     else if (off) { dr_log("update-only: updates are off (%s): exit 2", off); code = 2; }
     else {
-        code = check_and_install();
+        code = check_and_install(TRUE);
         dr_log("update-only: %s: exit %d", code ? "the update failed" : "up to date or updated", code);
     }
     return code;

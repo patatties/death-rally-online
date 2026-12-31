@@ -77,6 +77,9 @@ first open item (through sub-agents).
   short line per change, plain text (TwoFly shows it under "What's new": no pictures, no links, no commit hashes).
   The script refuses to publish without it and adds the install text and build after it. Only the text of an
   existing release may be edited later; never touch its tag, assets or latest/pre-release state.
+- **Update list:** After the release is on GitHub, never before it, put it on the signed update list as well:
+  `python C:\DEV\GamesDev\_tools\r2\updates.py publish death-rally-online`. The game asks that list first and GitHub second.
+  Test: `mod\test\update-list-test.py` (a server on this PC; its first lines say how).
 - **Two deliverables:**
   - the public mod: `dist\death-rally-online-<version>.zip` (our SDL.dll + install/uninstall scripts + readme),
     installed by players into their own Steam game (`install.cmd`); released on GitHub by `mod\release.ps1 -Publish`
