@@ -158,7 +158,7 @@ name, the standings before each race and at the end; the test compares them betw
 
 ## 3a. Players who only reach the host (0.6.5)
 
-In a party of TwoFly every joiner has an address on his own PC that leads to the host, and the host sees him as `127.77.0.<n>`. The
+In a party of TwoFly every joiner has an address on his own PC that leads to the host, and the host sees him as `127.90.0.<n>`. The
 other joiners cannot use that address. So the host marks members with a loopback address in `T_START` (`WireAddr.via_host`, a byte
 that was padding: `PROTO` stays 3). Between two joiners of whom one is marked the packets go to the host, which sends them on by `Hdr.to`
 (`pass_on`), only between two players of the running netgame and only from the address that belongs to the sender. On an ordinary

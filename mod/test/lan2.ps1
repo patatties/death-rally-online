@@ -14,7 +14,7 @@
 # -Drop: the last player's game is killed during the first race; the others must report the lost connection
 # (dr.exe's own "connection lost" in the race) and get back to the network page, without hanging.
 # -Party: as in a party of TwoFly: every joiner only has an address on his own PC that leads to the host (party-tunnel.py, which gives
-# each of them an address 127.77.0.<n> of his own at the host), hears no broadcast, and cannot reach the other joiners.
+# each of them an address 127.90.0.<n> of his own at the host), hears no broadcast, and cannot reach the other joiners.
 # Needs .\mod\build.ps1 first.
 #   .\mod\test\lan2.ps1 [-Players 2..4] [-Races 1..9] [-Drop] [-Party] [-Steam [-Invite] [-Lag ms] [-Jitter ms] [-Loss %]] [-Shots folder] [-Keep]
 param([ValidateRange(2, 4)][int]$Players = 2, [ValidateRange(1, 9)][int]$Races = 2, [switch]$Drop, [string]$Shots, [switch]$Keep,
