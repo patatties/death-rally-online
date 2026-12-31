@@ -19,12 +19,10 @@ typedef struct { char name[64]; BYTE *data; DWORD size; } ZFile;
 
 extern void (*upd_log)(const char *fmt, ...);   /* set by the program (gl_log in the DLL) */
 extern BOOL upd_allow_http;                      /* tests: a local http server instead of GitHub */
-extern const WCHAR *upd_agent;                   /* User-Agent */
+extern char upd_list_dir[MAX_PATH];              /* set by the program: where the last signed update list is kept */
 
 int upd_version_cmp(const char *a, const char *b);   /* "1.2.3", a leading 'v' is ignored */
 BOOL upd_version_ok(const char *v);                    /* digits and dots only */
-BYTE *upd_http_get(const char *url8, DWORD *size, DWORD timeout_ms, DWORD max);
-BYTE *upd_http_get_p(const char *url8, DWORD *size, DWORD timeout_ms, DWORD max, void (*progress)(DWORD done, DWORD total));
 BOOL upd_json_str(const char *from, const char *end, const char *key, char *out, size_t n);
 BOOL upd_sha256(const BYTE *data, DWORD len, BYTE out[32]);
 int upd_zip_read(const BYTE *z, DWORD n, ZFile *files);
@@ -36,16 +34,16 @@ BOOL upd_checksum_lookup(const char *text, const char *name, char out[65]);
 /* Results of upd_fetch */
 enum { UPD_FAILED = -1, UPD_CURRENT = 0, UPD_GOT = 1, UPD_OFFLINE = -2, UPD_FOUND = 2 };
 
-/* Asks `api` (one release object, or a list of them) for the newest non-draft, non-prerelease release above
+/* Asks the signed update list, and `api` (one release object, or a list of them) when that gives nothing, for the newest non-draft, non-prerelease release above
  * `current` that has a death-rally-online-<version>.zip, downloads it (when `found` is given, it is called first
  * with the version, e.g. to show a window; FALSE from it: only look, UPD_FOUND with `version`), `progress`
  * follows the download. The SHA-256 must match checksums.txt in the same release and/or GitHub's asset digest
  * (at least one is required). Every zip entry's CRC and the marker in its SDL.dll are checked too. An optional
  * death-rally-repack-stub-<version>.exe asset is downloaded, checked the same way and validated as our 32-bit PE
  * stub of that version; `stub` then holds its bytes (.data, free it; name is "launcher.exe"), else .data is NULL.
- * UPD_GOT: `files` (*nf of them, free each .data), `stub` and `version` hold the release. */
+ * patient: no game waits for the answer. UPD_GOT: `files` (*nf of them, free each .data), `stub` and `version` hold the release. */
 int upd_fetch(const char *api, const char *current, char version[32], ZFile files[MAX_FILES], int *nf,
-              ZFile *stub, DWORD api_timeout_ms, BOOL (*found)(const char *version), void (*progress)(DWORD done, DWORD total));
+              ZFile *stub, BOOL patient, BOOL (*found)(const char *version), void (*progress)(DWORD done, DWORD total));
 
 /* The one-file DeathRally.exe keeps downloaded versions in <root>\<version>\ (SDL.dll; steam_api.dll later),
  * root = %USERPROFILE%\Documents\My Games\Death Rally\update. store: written to a temporary folder, then renamed (never half there).

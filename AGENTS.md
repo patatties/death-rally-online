@@ -52,6 +52,9 @@ names, passwords, paths with user names) in the tracker.
   short line per change, plain text (TwoFly shows it under "What's new": no pictures, no links, no commit hashes).
   The script refuses to publish without it and adds the install text and build after it. Only the text of an
   existing release may be edited later; never touch its tag, assets or latest/pre-release state.
+- **Update list:** After the release is on GitHub, never before it, put it on the signed update list as well:
+  `python C:\DEV\GamesDev\_tools\r2\updates.py publish death-rally-online`. The game asks that list first and GitHub second.
+  Test: `mod\test\update-list-test.py` (a server on this PC; its first lines say how).
 ## Hard limits
 
 - Never commit Remedy's files (dr.exe, *.BPA, *.HAF, *.bmp, SDL_remedy.dll, fmod.dll, msvcr71.dll), the packed

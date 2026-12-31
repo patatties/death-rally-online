@@ -1,7 +1,7 @@
-/* What the two updaters share (see updcore.h): HTTPS download, GitHub's release JSON, SHA-256, a small inflate
+/* What the two updaters share (see updcore.h): the release JSON, SHA-256, a small inflate
  * and zip reader, and the check that our SDL.dll is ours and of the expected version. */
 #include "updcore.h"
-#include <winhttp.h>
+#include "updlist.h"
 #include <bcrypt.h>
 #include <stdio.h>
 #include <string.h>
@@ -11,7 +11,7 @@
 static void log_none(const char *fmt, ...) { (void)fmt; }
 void (*upd_log)(const char *fmt, ...) = log_none;
 BOOL upd_allow_http;
-const WCHAR *upd_agent = L"death-rally-online-updater";
+char upd_list_dir[MAX_PATH];
 
 int upd_version_cmp(const char *a, const char *b)   /* "1.2.3", a leading 'v' is ignored */
 {
@@ -31,62 +31,6 @@ BOOL upd_version_ok(const char *v)   /* digits and dots only: it goes into a fil
     if (!*v || strlen(v) > 20) return FALSE;
     for (; *v; v++) if (!(*v >= '0' && *v <= '9') && *v != '.') return FALSE;
     return TRUE;
-}
-
-/* GET a URL (https; http only in tests); returns a malloc'ed body with a 0 after it, or NULL */
-BYTE *upd_http_get(const char *url8, DWORD *size, DWORD timeout_ms, DWORD max) { return upd_http_get_p(url8, size, timeout_ms, max, NULL); }
-
-/* with `progress`: called with bytes so far and the total (0 when the server gives no length) */
-BYTE *upd_http_get_p(const char *url8, DWORD *size, DWORD timeout_ms, DWORD max, void (*progress)(DWORD done, DWORD total))
-{
-    WCHAR url[2048], host[256], path[2048];
-    if (!MultiByteToWideChar(CP_UTF8, 0, url8, -1, url, 2048)) return NULL;
-    URL_COMPONENTSW uc = { sizeof uc };
-    uc.lpszHostName = host; uc.dwHostNameLength = 256; uc.lpszUrlPath = path; uc.dwUrlPathLength = 2048;
-    if (!WinHttpCrackUrl(url, 0, 0, &uc)) return NULL;
-    if (uc.nScheme != INTERNET_SCHEME_HTTPS && !upd_allow_http) return NULL;
-    if (uc.dwExtraInfoLength && uc.lpszExtraInfo) wcsncat(path, uc.lpszExtraInfo, 2047 - wcslen(path));
-    BYTE *body = NULL;
-    DWORD len = 0, cap = 0;
-    BOOL ok = FALSE;
-    HINTERNET s = WinHttpOpen(upd_agent, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, NULL, NULL, 0);
-    if (!s) s = WinHttpOpen(upd_agent, WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, NULL, NULL, 0);   /* before Windows 8.1 */
-    if (!s) return NULL;
-    WinHttpSetTimeouts(s, timeout_ms, timeout_ms, timeout_ms, timeout_ms);
-    HINTERNET c = WinHttpConnect(s, host, uc.nPort, 0), r = NULL;
-    if (c) r = WinHttpOpenRequest(c, L"GET", path, NULL, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES,
-                                  uc.nScheme == INTERNET_SCHEME_HTTPS ? WINHTTP_FLAG_SECURE : 0);
-    DWORD status = 0, sl = sizeof status;
-    if (r && WinHttpSendRequest(r, L"Accept: application/vnd.github+json\r\n", (DWORD)-1, NULL, 0, 0, 0) &&
-        WinHttpReceiveResponse(r, NULL) &&
-        WinHttpQueryHeaders(r, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, NULL, &status, &sl, NULL) && status == 200) {
-        ok = TRUE;
-        DWORD total = 0, tl = sizeof total;
-        if (!WinHttpQueryHeaders(r, WINHTTP_QUERY_CONTENT_LENGTH | WINHTTP_QUERY_FLAG_NUMBER, NULL, &total, &tl, NULL)) total = 0;
-        if (progress) progress(0, total);
-        for (;;) {
-            DWORD avail = 0, got = 0;
-            if (!WinHttpQueryDataAvailable(r, &avail)) { ok = FALSE; break; }
-            if (!avail) break;
-            if (len + avail > max) { ok = FALSE; break; }
-            if (len + avail + 1 > cap) {
-                cap = (len + avail + 1) * 2;
-                BYTE *nb = realloc(body, cap);
-                if (!nb) { ok = FALSE; break; }
-                body = nb;
-            }
-            if (!WinHttpReadData(r, body + len, avail, &got) || !got) { ok = FALSE; break; }
-            len += got;
-            if (progress) progress(len, total);
-        }
-    } else if (status) upd_log("update: %s answered HTTP %lu", url8, status);
-    if (r) WinHttpCloseHandle(r);
-    if (c) WinHttpCloseHandle(c);
-    WinHttpCloseHandle(s);
-    if (!ok || !body) { free(body); return NULL; }
-    body[len] = 0;
-    *size = len;
-    return body;
 }
 
 /* "key": "value" in a JSON text, the first one in [from, end); FALSE when absent or not a string */
@@ -432,14 +376,15 @@ static const char *json_array_next_obj(const char *p, const char *end, const cha
 /* ---------------------------------------------------------------- the whole check */
 
 int upd_fetch(const char *api, const char *current, char version[32], ZFile files[MAX_FILES], int *nf,
-              ZFile *stub, DWORD api_timeout_ms, BOOL (*found_cb)(const char *version), void (*progress)(DWORD done, DWORD total))
+              ZFile *stub, BOOL patient, BOOL (*found_cb)(const char *version), void (*progress)(DWORD done, DWORD total))
 {
     *nf = 0;
     version[0] = 0;
     if (stub) { stub->name[0] = 0; stub->data = NULL; stub->size = 0; }
     DWORD n = 0;
-    char *json = (char *)upd_http_get(api, &n, api_timeout_ms, 4u << 20);
-    if (!json) { upd_log("update: no answer from %s (offline?)", api); return UPD_OFFLINE; }
+    ul_start(upd_list_dir, upd_log, patient);
+    char *json = ul_feed(api, FALSE, &n);        /* the signed update list first, GitHub second (updatelist.h) */
+    if (!json) { upd_log("update: no list and no answer from %s (offline?)", api); return UPD_OFFLINE; }
 
     /* every release in the answer: from its "tag_name" to the next one (GitHub puts "draft", "prerelease"
      * and "assets" after "tag_name"); the newest non-draft, non-prerelease version above `current` with our
@@ -508,7 +453,7 @@ int upd_fetch(const char *api, const char *current, char version[32], ZFile file
     char *sums = NULL;
     DWORD sumn = 0;
     if (sumurl[0]) {
-        BYTE *sb = upd_http_get(sumurl, &sumn, 15000, 1u << 20);
+        BYTE *sb = ul_get(sumurl, &sumn, 1u << 20, NULL);
         if (sb) {
             if (!_strnicmp(sumdigest, "sha256:", 7)) {
                 BYTE h[32]; char hex[65];
@@ -524,7 +469,7 @@ int upd_fetch(const char *api, const char *current, char version[32], ZFile file
         } else upd_log("update: checksums.txt could not be downloaded, using the asset digest");
     }
 
-    BYTE *zip = upd_http_get_p(url, &n, 30000, MAX_ZIP, progress);
+    BYTE *zip = ul_get(url, &n, MAX_ZIP, progress);
     if (!zip) { upd_log("update: download failed"); free(sums); return UPD_FAILED; }
     BYTE h[32]; char hex[65], expect[65];
     if (!upd_sha256(zip, n, h)) { upd_log("update: SHA-256 failed"); free(zip); free(sums); return UPD_FAILED; }
@@ -547,7 +492,7 @@ int upd_fetch(const char *api, const char *current, char version[32], ZFile file
 
     if (stub && stuburl[0]) {
         DWORD sn = 0;
-        BYTE *sdata = upd_http_get(stuburl, &sn, 30000, MAX_STUB);
+        BYTE *sdata = ul_get(stuburl, &sn, MAX_STUB, NULL);
         if (!sdata) { upd_log("update: download of %s failed", base_name(stuburl)); free(zip); free(sums); return UPD_FAILED; }
         BYTE sh[32]; char shex[65], sexpect[65];
         if (!upd_sha256(sdata, sn, sh)) { upd_log("update: SHA-256 failed"); free(sdata); free(zip); free(sums); return UPD_FAILED; }

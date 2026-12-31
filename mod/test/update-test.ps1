@@ -30,7 +30,7 @@ foreach ($d in (Join-Path $mod 'tools\llvm-mingw'), $env:LLVM_MINGW, 'C:\Users\p
 }
 $src = @(Get-ChildItem (Join-Path $mod 'sdlwrap\*.c') | ForEach-Object FullName) + (Join-Path $mod 'common\updcore.c')
 New-Item -ItemType Directory -Force "$work\pkg" | Out-Null
-& $cc -O2 -shared -s -static "-DDR_VERSION_RAW=$new" "-I$(Join-Path $mod 'common')" "-I$(Join-Path $mod 'steam')" "-I$(Join-Path $mod 'build')" -o "$work\pkg\SDL.dll" @src (Join-Path $mod 'sdlwrap\SDL.def') -lopengl32 -lwinhttp -lbcrypt -lshell32 -lws2_32 -lwinmm -lgdi32 -lole32 -luuid -lcomctl32
+& $cc -O2 -shared -s -static "-DDR_VERSION_RAW=$new" "-I$(Join-Path $mod 'common')" "-I$(Join-Path $mod 'steam')" "-I$(Join-Path $mod 'build')" -o "$work\pkg\SDL.dll" @src (Join-Path $mod 'build\updlist.o') (Join-Path $mod 'sdlwrap\SDL.def') -lopengl32 -lwinhttp -lbcrypt -lshell32 -lws2_32 -lwinmm -lgdi32 -lole32 -luuid -lcomctl32 -lc++ -lunwind
 if ($LASTEXITCODE -ne 0) { throw 'build of the fake release failed' }
 Copy-Item (Join-Path $mod 'steam\steam_api.dll') "$work\pkg"
 $zip = "$work\www\death-rally-online-$new.zip"
