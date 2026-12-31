@@ -148,6 +148,7 @@ class Test:
         e = {k: v for k, v in os.environ.items() if not k.upper().startswith(('GTA2_', 'DR_', 'ZHO_', 'FIFA98_', 'SWAT4', 'FO2_', 'COD'))}; t = h + r'\AppData\Local\Temp'
         g = CLOSED if gh == 'closed' else s.url['g']; api = {'download': 'f/', 'releases': 'api/releases', 'releases/latest': 'api/releases/latest'}[self.form]
         e.update(USERPROFILE=h, APPDATA=h + r'\AppData\Roaming', LOCALAPPDATA=h + r'\AppData\Local', TEMP=t, TMP=t, **self.more(h)); e[self.var] = g + api
+        if self.swat and lst == 'off': e['SWAT4ONLINE_UPDATEDIR'] = os.path.abspath(self.a.new)      # all that 0.1.9 knows; without it it asks the real GitHub
         if lst != 'off': e.update({self.pre + 'UPDATES': CLOSED if lst == 'closed' else s.url['l'], self.pre + 'UPDATES_KEY': self.key.public, self.pre + 'UPDATES_GITHUB': g + 'f/'})
         at = {p: rd(p) for p in self.logs(h)}; r = run(self.root + '\\', exe or self.exe, '' if self.swat else args, e)
         new = {p: rd(p) for p in self.logs(h)}      # one log goes on, another starts again
