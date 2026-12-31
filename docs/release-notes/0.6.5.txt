@@ -1,0 +1,5 @@
+Fixed
+Party races with three or four players can route race traffic through the host.
+
+Changed
+Updates check a signed release list first and fall back to GitHub.

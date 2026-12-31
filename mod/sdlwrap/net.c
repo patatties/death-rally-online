@@ -778,7 +778,9 @@ static void pass_on(const Hdr *h, const uint8_t *buf, int n, const NetAddr *from
         if (g_peer[i].id == h->from) a = &g_peer[i];
         if (g_peer[i].id == h->to) b = &g_peer[i];
     }
-    if (a && b && a != b && addr_eq(&a->addr, from)) send_to(&b->addr, buf, n);
+    if (h->type != T_DATA && h->type != T_ACK && h->type != T_LEAVE) return;
+    if (a && b && a != b && !a->lost && !b->lost && addr_eq(&a->addr, from) &&
+        (is_loopback(&a->addr) || is_loopback(&b->addr))) send_to(&b->addr, buf, n);
 }
 
 static void on_packet(const uint8_t *buf, int n, const NetAddr *from)
@@ -797,8 +799,12 @@ static void on_packet(const uint8_t *buf, int n, const NetAddr *from)
         if (k == 32) { k = free_k >= 0 ? free_k : (int)(h->from % 32); g_lobby_seen[k].id = h->from; g_lobby_seen[k].seq = 0; }
         if (l->seq <= g_lobby_seen[k].seq) return;       /* the loopback/broadcast twin */
         g_lobby_seen[k].seq = l->seq;
+        if (g_test) dr_log("test: lobby message from %08x seq %u", h->from, l->seq);
         lobby_bytes(l->data, n - (int)offsetof(PktLobby, data));
-        if (g_mode == NET_STEAM && (g_role == 1 || g_role == 3))   /* host: to the other members of our game */
+        /* Only forward chat from a known member at its registered endpoint.
+         * LAN broadcasts and these directed copies share the sequence above. */
+        int sender = member_index(h->from);
+        if ((g_role == 1 || g_role == 3) && sender > 0 && addr_eq(&g_members[sender].addr, from))
             for (int i = 1; i < g_nmembers; i++) if (g_members[i].id != h->from) send_to(&g_members[i].addr, buf, n);
         return;
     }
@@ -844,16 +850,16 @@ static void on_packet(const uint8_t *buf, int n, const NetAddr *from)
             memcpy(g_members[k].name, j->name, 11);
             dr_log("net: %s (%08x) joined our game%s", g_members[k].name, h->from, from->kind == NET_STEAM ? " through Steam" : "");
         }
-        if (!is_loopback(&g_members[k].addr) && is_loopback(from)) g_members[k].addr = *from;
+        if (!addr_eq(&g_members[k].addr, from)) return;
         g_members[k].seen = GetTickCount();
         return;
     }
     case T_LEAVE: {
         if (g_role == 1) {
             int k = member_index(h->from);
-            if (k > 0) { dr_log("net: %s left our game", g_members[k].name); memmove(&g_members[k], &g_members[k + 1], (g_nmembers - k - 1) * sizeof g_members[0]); g_nmembers--; }
+            if (k > 0 && addr_eq(&g_members[k].addr, from)) { dr_log("net: %s left our game", g_members[k].name); memmove(&g_members[k], &g_members[k + 1], (g_nmembers - k - 1) * sizeof g_members[0]); g_nmembers--; }
         }
-        if (g_session) for (int i = 0; i < g_count; i++) if (i != g_my_slot && g_peer[i].id == h->from && !g_peer[i].lost) {
+        if (g_session) for (int i = 0; i < g_count; i++) if (i != g_my_slot && g_peer[i].id == h->from && !g_peer[i].lost && addr_eq(&g_peer[i].addr, from)) {
             g_peer[i].lost = TRUE; dr_log("net: %s left the netgame", g_peer[i].name);
         }
         return;
@@ -884,13 +890,13 @@ static void on_packet(const uint8_t *buf, int n, const NetAddr *from)
         }
         return;
     case T_START: {
-        if (n < (int)sizeof(PktStart) || h->from != g_join_host) return;
+        if (n < (int)sizeof(PktStart) || h->from != g_join_host || !addr_eq(from, &g_join_addr)) return;
         Hdr a; hdr(&a, T_START_ACK, h->from); send_to(from, &a, sizeof a);
         if (g_role != 2 || g_session) return;
         const PktStart *st = (const PktStart *)buf;
         int me = -1;
         for (int i = 0; i < st->n && i < NET_MAXP; i++) if (st->ids[i] == g_id) me = i;
-        if (me < 0) return;
+        if (me <= 0 || st->n > NET_MAXP) return;
         g_start_pkt = *st;
         /* our own entry for the host: the address we reach it at */
         g_start_pkt.addr[0] = wire_of(from);
@@ -900,15 +906,15 @@ static void on_packet(const uint8_t *buf, int n, const NetAddr *from)
         return;
     }
     case T_START_ACK:
-        if (g_role == 3) for (int i = 1; i < g_start_pkt.n; i++) if (g_start_pkt.ids[i] == h->from) g_start_acked[i] = TRUE;
+        if (g_role == 3) for (int i = 1; i < g_start_pkt.n; i++) if (g_start_pkt.ids[i] == h->from && addr_eq(&g_members[i].addr, from)) g_start_acked[i] = TRUE;
         return;
     case T_DATA: case T_ACK: {
         if (!g_session) return;
         for (int i = 0; i < g_count; i++) {
             if (i == g_my_slot || g_peer[i].id != h->from || !g_peer[i].tx) continue;
             Peer *p = &g_peer[i];
+            if (g_mode == NET_LAN && !addr_eq(&p->addr, from)) return;
             p->last_rx = GetTickCount();
-            if (from->kind == NET_LAN && (!is_loopback(&p->addr) || is_loopback(from))) p->addr = *from;
             if (h->type == T_ACK) {
                 const PktAck *a = (const PktAck *)buf;
                 if (n >= (int)sizeof *a) on_ack(p, a->ack, a->sack);
@@ -1043,7 +1049,7 @@ static BOOL pages_alloc(void)
 /* the lobby bytes outside a netgame: LAN broadcast; Steam: to the members of the game we host or joined */
 static void lobby_send(PktLobby *l, int n)
 {
-    if (g_mode == NET_LAN) { if (g_sock != INVALID_SOCKET) send_all_ports(l, n); return; }
+    if (g_mode == NET_LAN && g_sock != INVALID_SOCKET) send_all_ports(l, n);
     EnterCriticalSection(&g_cs);
     if (g_role == 1 || g_role == 3) for (int i = 1; i < g_nmembers; i++) send_to(&g_members[i].addr, l, n);
     else if (g_role == 2) send_to(&g_join_addr, l, n);

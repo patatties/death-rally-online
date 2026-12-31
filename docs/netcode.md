@@ -163,7 +163,8 @@ other joiners cannot use that address. So the host marks members with a loopback
 that was padding: `PROTO` stays 3). Between two joiners of whom one is marked the packets go to the host, which sends them on by `Hdr.to`
 (`pass_on`), only between two players of the running netgame and only from the address that belongs to the sender. On an ordinary
 LAN nobody is marked and everybody sends straight to everybody, as before. When the host leaves, those joiners lose each other too.
-The chat of the lobby is still a broadcast and does not reach a party.
+Lobby packets also travel directly to the host and from there to the registered peers; duplicate sequences are ignored.
+The waiting-room F1 input still needs verification: a packet arriving does not prove a typed line appears.
 
 ## 3b. Steam (0.4.0)
 

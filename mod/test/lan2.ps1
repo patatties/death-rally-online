@@ -56,10 +56,19 @@ function Shot([string]$tag) {
 }
 function Step([string]$s) { "{0:HH:mm:ss} {1}" -f (Get-Date), $s }
 
+$owned = @()
 $ids = @()
 $ok = $true
 $tunnel = $null
-if ($Party) { $tunnel = Start-Process python -ArgumentList "`"$repo\mod\test\party-tunnel.py`" 20700 20800 $($Players - 1)" -WindowStyle Hidden -PassThru }
+if ($Party -and !$env:DR_TEST_EXTERNAL_TUNNEL) {
+    $start = New-Object System.Diagnostics.ProcessStartInfo
+    $start.UseShellExecute = $false
+    $start.CreateNoWindow = $true
+    $start.FileName = if ($env:DR_TEST_PYTHON) { $env:DR_TEST_PYTHON } else { 'python.exe' }
+    $start.Arguments = "`"$repo\mod\test\party-tunnel.py`" 20700 20800 $($Players - 1)"
+    $tunnel = [System.Diagnostics.Process]::Start($start)
+    if ($tunnel.WaitForExit(350)) { throw 'party tunnel exited before the game started' }
+}
 try {
     foreach ($p in $profiles) {
         New-Item -ItemType Directory -Force $p | Out-Null
@@ -71,9 +80,13 @@ try {
             $env:DR_LAN_PORT = "$(20700 + 10 * $i)"                   # a joiner looks on other ports than the host: he does not hear him
             $more = $(if ($i) { "+connect 127.0.0.1:$(20800 + $i) -name $($names[$i])" } else { "-host lan -name host -races $Races" })
         }
+        if (Get-Process dr,DeathRally,iw3mp,iw3sp,hl,hl2,CoD2MP_s,TwoFly,swat4,ut2004,generals,flatout2,gta2 -ErrorAction SilentlyContinue | Where-Object { $_.Id -notin $ids }) { throw 'another game is running' }
         $line = & $dr start -ProfileDir $p -GameArgs $more
         if ($line -notmatch 'pid (\d+)') { throw "start failed: $line" }
         $ids += [int]$Matches[1]
+        $proc = Get-Process -Id $ids[-1]
+        $null = $proc.Handle
+        $owned += $proc
     }
     if (-not $Party) {
     Start-Sleep 3
@@ -96,6 +109,11 @@ try {
     for ($i = 1; $i -lt $live; $i++) { Keys $i 'enter' }
     }
     Wait-Log 0 "lan: waiting room: $Players player"
+    if ($Party) {
+        Start-Sleep 2
+        Keys 1 'f1 p i n g enter'
+        Start-Sleep 4
+    }
     Shot 'waiting-room'
     Keys 0 'enter'                                                   # start
     for ($i = 0; $i -lt $live; $i++) { Wait-Log $i 'lan: netgame started' }
@@ -115,7 +133,7 @@ try {
             for ($i = 0; $i -lt $live; $i++) { Wait-Log $i 'net: race cars' 1 30 }
             $last = $live - 1
             Step "race 1: killing $($names[$last])'s game"
-            Stop-Process -Id $ids[$last] -Force
+            $owned[$last].Kill()
             $live = $last                                  # the others go on
             for ($i = 0; $i -lt $live; $i++) { Wait-Log $i 'connection lost' 1 30 }
             Start-Sleep 4
@@ -159,8 +177,8 @@ try {
         if ([bool]$lost -ne [bool]$Drop) { $ok = $false; $(if ($Drop) { "  ^ the lost player was not reported" } else { "  ^ lost connection" }) }
         if ($l | Select-String 'CRASH') { $ok = $false; "  ^ CRASH" }
     }
-    if (-not $Keep) { & $dr stop | Out-Null }
-    if ($tunnel) { Stop-Process -Id $tunnel.Id -Force -ErrorAction SilentlyContinue }
+    if (-not $Keep) { foreach ($proc in $owned) { if (-not $proc.HasExited) { $proc.Kill(); $null = $proc.WaitForExit(3000) } } }
+    if ($tunnel -and -not $tunnel.HasExited) { $tunnel.Kill(); $null = $tunnel.WaitForExit(3000) }
     'DR_LAN_LOOPBACK', 'DR_LAN_PORT', 'DR_LAN_TRACKS', 'DR_LAN_TEST_FINISH', 'DR_FAKE_STEAM', 'DR_FAKE_LAG', 'DR_FAKE_JITTER', 'DR_FAKE_LOSS', 'DR_FAKE_STEAM_NAME', 'DR_FAKE_JOIN_REQUEST' | ForEach-Object { Remove-Item "env:$_" -ErrorAction SilentlyContinue }
 }
 if (-not $ok) { 'FAIL' }

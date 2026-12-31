@@ -2,6 +2,8 @@
 
 The single list of open work (see CLAUDE.md). Newest decisions first within each section.
 
+- [ ] 0.6.5 candidate: F1 in the waiting room did not show a typed line on any of three clients. Check input and display before shipping.
+
 ## From the tracker (patatties/gamesdev-tracker, label deathrally)
 
 - [x] 0.6.3 (2026-12-17): release/updater hardening: optional launcher stub asset (death-rally-repack-stub-<ver>.exe)
