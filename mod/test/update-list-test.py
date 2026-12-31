@@ -142,7 +142,13 @@ class Test:
         for x in (r'Documents', r'AppData\Local\Temp', r'AppData\Roaming', 'saves', 'profile', 'swat', 'fo2'): os.makedirs(os.path.join(h, x), exist_ok=True)
         if self.swat: open(h + r'\swat\cache', 'a').close()      # it has no update switch: with a file named cache the game itself cannot be put ready
         return h
-    def start(self, h, lst='', gh='', args='--update-only', release=None, exe=None):
+    def start(self, *a, **k):
+        for _ in range(4):
+            c = self.start1(*a, **k)
+            if 'de exe is in gebruik' not in self.text: break
+            print('    (the exe was held by another program: SWAT 4 leaves the update for its next start)', flush=True); self.alone()
+        return c
+    def start1(self, h, lst='', gh='', args='--update-only', release=None, exe=None):
         """lst, gh: '' good, or silent, drip, files silent, closed, off (no list variable at all: the test feed only)."""
         s = self.s; s.log.clear(); s.how = {**{k: v for k, v in s.how.items() if k == 'half'}, 'l': lst or 'good', 'g': gh or 'good'}; s.release = release or self.next
         e = {k: v for k, v in os.environ.items() if not k.upper().startswith(('GTA2_', 'DR_', 'ZHO_', 'FIFA98_', 'SWAT4', 'FO2_', 'COD'))}; t = h + r'\AppData\Local\Temp'
@@ -155,11 +161,13 @@ class Test:
         self.text = '\n'.join((b[len(at[p]):] if p in at and b.startswith(at[p]) else b).decode('utf-8', 'replace') for p, b in new.items()); self.time = r[1]; return r[0]
     def logs(self, h): return [os.path.join(r, f) for r, _, fs in os.walk(h) for f in fs if f.endswith('.log')]
     def is_at(self, v): return version(self.exe) == v
-    def put(self, src):      # a scanner can hold a new file of 3 GB for a while: until nobody else has it open
-        done = False
+    def put(self, src):
         for _ in range(120):
-            try: done = done or bool(shutil.copyfile(src, self.exe))
-            except PermissionError: time.sleep(.5); continue
+            try: shutil.copyfile(src, self.exe); return self.alone()
+            except PermissionError: time.sleep(.5)
+        raise SystemExit(self.exe + ' stays in use')
+    def alone(self):      # a scanner or a sync client (Synology Drive) can hold a new file of 3 GB for a while: until nobody else has it open
+        for _ in range(240):
             time.sleep(.5); h = k32.CreateFileW(self.exe, 0xC0000000, 0, None, 3, 0, None)
             if h not in (None, W.HANDLE(-1).value): k32.CloseHandle(h); return
         raise SystemExit(self.exe + ' stays in use')
@@ -190,6 +198,7 @@ class Test:
         self.s.list = self.s.make(self.other, *self.next); c = self.start(self.home()); self.updated('signed by another key, GitHub there', c, self.next[0]); self.check('   no file from the list\'s address', not any(x[0] == 'l' and x[1] != '/list.json' for x in self.s.log))
     def c_wrongfile(self):
         big = max((n for n in self.next[1] if not n.endswith(('.txt', '.json')) or 'bin' in n), key=lambda n: len(self.next[1][n])); flip = lambda b: b[:len(b) // 2] + bytes([b[len(b) // 2] ^ 1]) + b[len(b) // 2 + 1:]
+        if big.endswith('.pak'): flip = lambda b: bytes(x ^ 1 if i % 4096 == 5 else x for i, x in enumerate(b))      # only the parts that changed are fetched: wrong everywhere
         self.s.list = self.s.make(self.key, *self.next); self.s.bad = {('l', big): flip}; c = self.start(self.home()); self.updated(f'{big} is wrong next to the list, GitHub has the right one', c, self.next[0]); self.check('   that file was asked at GitHub', any(x[0] == 'g' and x[1].endswith(big) for x in self.s.log)); self.reset()
         self.s.bad = {('l', big): flip, ('g', big): flip}; c = self.start(self.home()); self.stays(f'{big} is wrong in both places', c); self.s.bad = {}
     def c_serial(self):
